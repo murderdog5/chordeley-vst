@@ -1,0 +1,152 @@
+#include "ChordModel.h"
+
+namespace chordeley
+{
+    static juce::String jp (const char* utf8) { return juce::String (juce::CharPointer_UTF8 (utf8)); }
+
+    const juce::StringArray& rootNames()
+    {
+        static const juce::StringArray names { "C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B" };
+        return names;
+    }
+
+    const juce::StringArray& tensionNames()
+    {
+        static const juce::StringArray names { "b9", "9", "#9", "11", "#11", "b13", "13" };
+        return names;
+    }
+
+    // ルートからの距離（半音いくつ上か）
+    static const int tensionIntervals[numTensions] = { 13, 14, 15, 17, 18, 20, 21 };
+
+    std::vector<int> chordToNotes (const Chord& chord)
+    {
+        std::vector<int> notes;
+        if (chord.isBlank())
+            return notes;
+
+        std::vector<int> intervals { 0 };
+
+        switch (chord.third)
+        {
+            case Third::maj:  intervals.push_back (4); break;
+            case Third::min:  intervals.push_back (3); break;
+            case Third::sus2: intervals.push_back (2); break;
+            case Third::sus4: intervals.push_back (5); break;
+            case Third::no3:  break;
+        }
+
+        switch (chord.fifth)
+        {
+            case Fifth::perfect: intervals.push_back (7); break;
+            case Fifth::dim:     intervals.push_back (6); break;
+            case Fifth::aug:     intervals.push_back (8); break;
+        }
+
+        switch (chord.seventh)
+        {
+            case Seventh::none: break;
+            case Seventh::min7: intervals.push_back (10); break;
+            case Seventh::maj7: intervals.push_back (11); break;
+        }
+
+        for (int t = 0; t < numTensions; ++t)
+            if (chord.hasTension ((Tension) t))
+                intervals.push_back (tensionIntervals[t]);
+
+        const int rootNote = rootBaseNote + chord.root;
+        for (auto i : intervals)
+        {
+            const int n = rootNote + i;
+            if (n >= 0 && n <= 127 && std::find (notes.begin(), notes.end(), n) == notes.end())
+                notes.push_back (n);
+        }
+
+        std::sort (notes.begin(), notes.end());
+        return notes;
+    }
+
+    juce::String chordLabel (const Chord& chord)
+    {
+        if (chord.isBlank())
+            return {};
+
+        juce::String label = rootNames()[chord.root];
+        const bool minor = chord.third == Third::min;
+
+        // よく使う形はまとめた書き方にする
+        if (minor && chord.fifth == Fifth::dim && chord.seventh == Seventh::min7)
+            label << "m7b5";
+        else if (minor && chord.fifth == Fifth::dim && chord.seventh == Seventh::none)
+            label << "dim";
+        else if (chord.third == Third::maj && chord.fifth == Fifth::aug && chord.seventh == Seventh::none)
+            label << "aug";
+        else
+        {
+            if (minor) label << "m";
+            if (chord.seventh == Seventh::min7) label << "7";
+            if (chord.seventh == Seventh::maj7) label << "maj7";
+            if (chord.fifth == Fifth::dim) label << "b5";
+            if (chord.fifth == Fifth::aug) label << "#5";
+        }
+
+        if (chord.third == Third::sus2) label << "sus2";
+        if (chord.third == Third::sus4) label << "sus4";
+        if (chord.third == Third::no3)  label << "(no3)";
+
+        juce::StringArray tens;
+        for (int t = 0; t < numTensions; ++t)
+            if (chord.hasTension ((Tension) t))
+                tens.add (tensionNames()[t]);
+
+        if (! tens.isEmpty())
+            label << "(" << tens.joinIntoString (",") << ")";
+
+        return label;
+    }
+
+    juce::var chordToVar (const Chord& chord)
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("root", chord.root);
+        obj->setProperty ("third", (int) chord.third);
+        obj->setProperty ("fifth", (int) chord.fifth);
+        obj->setProperty ("seventh", (int) chord.seventh);
+        obj->setProperty ("tensions", chord.tensions);
+        return juce::var (obj);
+    }
+
+    Chord chordFromVar (const juce::var& v)
+    {
+        Chord c;
+        c.root = juce::jlimit (-1, 11, (int) v.getProperty ("root", -1));
+        c.third = (Third) juce::jlimit (0, 4, (int) v.getProperty ("third", 0));
+        c.fifth = (Fifth) juce::jlimit (0, 2, (int) v.getProperty ("fifth", 0));
+        c.seventh = (Seventh) juce::jlimit (0, 2, (int) v.getProperty ("seventh", 0));
+        c.tensions = (int) v.getProperty ("tensions", 0) & ((1 << numTensions) - 1);
+        return c;
+    }
+
+    static Chord make (int root, Third third = Third::maj, Seventh seventh = Seventh::none)
+    {
+        Chord c;
+        c.root = root;
+        c.third = third;
+        c.seventh = seventh;
+        return c;
+    }
+
+    const std::vector<Template>& templates()
+    {
+        enum { C = 0, E = 4, F = 5, G = 7, A = 9 };
+        static const std::vector<Template> list {
+            { jp ("カノン進行"), { make (C), make (G), make (A, Third::min), make (E, Third::min),
+                                   make (F), make (C), make (F), make (G) } },
+            { jp ("小室進行"),   { make (A, Third::min), make (F), make (G), make (C) } },
+            { jp ("王道進行"),   { make (F), make (G), make (E, Third::min), make (A, Third::min) } },
+            { jp ("丸サ進行"),   { make (F, Third::maj, Seventh::maj7), make (E, Third::maj, Seventh::min7),
+                                   make (A, Third::min, Seventh::min7), make (C, Third::maj, Seventh::min7) } },
+        };
+        return list;
+    }
+}

@@ -1,0 +1,28 @@
+# GitHub上でWindows用の Chordeley.vst3 を作る
+# できたファイルは、Actions の実行結果ページ下部「Artifacts」からダウンロードできる
+name: Build VST3 (Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -B build -DCHORDELEY_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target Chordeley_VST3 ChordeleyTests
+
+      - name: Test
+        run: build\ChordeleyTests_artefacts\Release\ChordeleyTests.exe
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chordeley-VST3-Windows
+          path: build/Chordeley_artefacts/Release/VST3/

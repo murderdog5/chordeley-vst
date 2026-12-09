@@ -1,0 +1,59 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+#include <vector>
+
+/*
+  コード1つ分のデータと、音（MIDIノート番号）への変換。
+  音の積み方はChordeleyアプリの midi_export.py と同じ。
+  例：G・maj・perfect・min7 → G2(55) B2(59) D3(62) F3(65)  ※Studio Oneの呼び方
+*/
+namespace chordeley
+{
+    enum class Third   { maj, min, sus2, sus4, no3 };
+    enum class Fifth   { perfect, dim, aug };
+    enum class Seventh { none, min7, maj7 };
+
+    // テンション（ビットの位置で管理する）
+    enum Tension
+    {
+        b9 = 0, t9, s9, t11, s11, b13, t13,
+        numTensions
+    };
+
+    struct Chord
+    {
+        int root = -1;   // 0=C, 1=Db … 11=B。-1は空のセル（休符）
+        Third third = Third::maj;
+        Fifth fifth = Fifth::perfect;
+        Seventh seventh = Seventh::none;
+        int tensions = 0; // ビットの集まり。例：9と13なら (1<<t9)|(1<<t13)
+
+        bool isBlank() const { return root < 0; }
+        bool hasTension (Tension t) const { return (tensions >> t) & 1; }
+        void toggleTension (Tension t) { tensions ^= (1 << t); }
+
+        bool operator== (const Chord& o) const
+        {
+            return root == o.root && third == o.third && fifth == o.fifth
+                && seventh == o.seventh && tensions == o.tensions;
+        }
+        bool operator!= (const Chord& o) const { return ! (*this == o); }
+    };
+
+    constexpr int rootBaseNote = 48; // ルート音はMIDI 48〜59に置く
+
+    const juce::StringArray& rootNames();       // C, Db, D, … B
+    const juce::StringArray& tensionNames();    // b9, 9, #9, 11, #11, b13, 13
+
+    std::vector<int> chordToNotes (const Chord& chord);
+    juce::String chordLabel (const Chord& chord);  // 例：Am7, Cmaj7(9), Fsus4
+
+    // 保存用（プラグインの状態として曲ファイルに残す）
+    juce::var chordToVar (const Chord& chord);
+    Chord chordFromVar (const juce::var& v);
+
+    // テンプレート進行
+    struct Template { juce::String name; std::vector<Chord> chords; };
+    const std::vector<Template>& templates();
+}
