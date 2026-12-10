@@ -110,7 +110,9 @@ namespace chordeley
         void send (const LinkRequest& request, const juce::String& signature, double nowMs);
         void checkResult (double nowMs);
         void setStatus (State newState, const juce::String& text);
-        static juce::String signatureOf (const LinkRequest& request, const juce::String& target);
+        // 「書き直すかどうか」を決める内容。再生で覚えたリズム音の位置は、Studio One が C-1 を読めず
+        // その位置で書いたときだけ含める（読めるときは再生のたびに少しずれて、同じ内容を書き直してしまうため）
+        juce::String signatureOf (const LinkRequest& request, const juce::String& target) const;
 
         juce::File mailbox;
         bool enabled = false;
@@ -118,6 +120,7 @@ namespace chordeley
         juce::String lastWrittenSignature;   // 最後に書けた内容
         juce::String failedSignature;        // 失敗した内容（変わるまで送り直さない）
         bool hasPrevRange = false;
+        bool learnedMapInUse = false;        // 前回、再生で覚えた位置で書いた
         double prevStart = 0.0, prevEnd = 0.0;
         bool forceSend = false;
 

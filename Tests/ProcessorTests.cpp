@@ -303,6 +303,43 @@ int main (int argc, char** argv)
         b.setStateInformation (data.getData(), (int) data.getSize());
         check (b.isLinkEnabled(), u8 ("「Studio One に反映」のオン・オフが曲ファイルに残る"));
 
+        // リズム入力：再生で覚えた位置が少し変わっただけでは書き直さない
+        {
+            StudioOneLink rl;
+            rl.setMailbox (box);
+            LinkTiming rt; rt.rhythm = true; rt.rhythmPitch = 12; rt.rhythmMap = { { 0.0, 0.5 }, { 1.0, 2.0 } };
+            std::vector<Chord> rc { chord (0), chord (7) };
+            rl.readSource = [&] (std::vector<Chord>& c, LinkTiming& tm) { c = rc; tm = rt; return true; };
+            int rr = 0;
+            juce::String source = "song";
+            rl.ringDoorbell = [&]
+            {
+                ++rr;
+                auto req = juce::JSON::parse (box.getChildFile ("request.json").loadFileAsString());
+                box.getChildFile ("result.json").replaceWithText ("{\"id\":\"" + req["id"].toString()
+                    + "\",\"ok\":true,\"track\":\"Piano\",\"added\":6,\"message\":\"\",\"range\":[0,1],\"rhythmSource\":\"" + source + "\"}\n");
+                return juce::String();
+            };
+            double t = 0.0;
+            auto run = [&] (double ms) { for (double e = 0; e < ms; e += 100.0) { t += 100.0; rl.tick (t); } };
+            rl.setEnabled (true);
+            rl.useSelectedTrack();
+            run (200);
+            rt.rhythmMap = { { 0.0, 0.25 }, { 1.0, 1.999 } };   // 再生して覚え直した（途中で止めた等）
+            run (1000);
+            check (rr == 1, u8 ("Studio One が C-1 を読めるときは、再生で覚えた位置が変わっても書き直さない"));
+            rc[1] = chord (5);
+            run (600);
+            check (rr == 2, u8 ("コードを変えたときは書き直す"));
+
+            source = "playback";   // Studio One が読めず、覚えた位置で書いたとき
+            rl.writeNow();
+            run (200);
+            rt.rhythmMap = { { 0.0, 0.5 }, { 1.5, 2.0 } };
+            run (600);
+            check (rr == 4, u8 ("覚えた位置で書いていたときは、位置が変われば書き直す: ") + juce::String (rr));
+        }
+
         box.deleteRecursively();
     }
 
@@ -402,6 +439,23 @@ int main (int argc, char** argv)
             for (int i = 0; i < 2; ++i) p.mergeLearnedRhythmForTest();
             auto learned = p.getRhythmMap();
             check (learned == rhythmNotes, u8 ("再生した C-1 の位置を覚える: ") + juce::String ((int) learned.size()) + u8 (" 個"));
+        }
+
+        // 鳴っている途中で止めたノートは覚えない（その位置の前の情報を残す）
+        {
+            ChordeleyProcessor h;
+            FakePlayHead headH;
+            setup (h, headH);
+            h.setRhythmMap (rhythmNotes);
+            play (h, headH, 0.0, (int) (beat (1.5) / block));   // 2つ目のノート [1,2] の途中で止める
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer m;
+            headH.info.setIsPlaying (false);
+            h.processBlock (buf, m);
+            for (int i = 0; i < 2; ++i) h.mergeLearnedRhythmForTest();
+            auto kept = h.getRhythmMap();
+            check (kept == rhythmNotes, u8 ("途中で止めても、2つ目のノートの長さ（1〜2拍）は変わらない: ")
+                       + juce::String (kept.size() > 1 ? kept[1].second : -1.0));
         }
 
         // 途中から再生：Studio One から読んだ位置（map）で何番目かを数える

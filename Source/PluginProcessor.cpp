@@ -471,11 +471,19 @@ void ChordeleyProcessor::processRhythm (juce::MidiBuffer& midi, int numSamples, 
 // 1回の再生区間が終わったら、覚えたノートを渡す（取れなければ今回は諦める：音を止めないため待たない）
 void ChordeleyProcessor::endRhythmPass (double passEnd)
 {
-    if (passEnd <= passStart)
-        return;
+    // 鳴っている途中で止めたノートは長さが分からないので覚えない。
+    // その区間の古い位置も消さないように、覚える区間はそのノートの手前までにする
     for (auto& n : passNotes)
         if (n.second < 0.0)
-            n.second = juce::jmax (n.first, passEnd);   // 鳴っている途中で止めた
+            passEnd = juce::jmin (passEnd, n.first);
+    passNotes.erase (std::remove_if (passNotes.begin(), passNotes.end(),
+                                     [passEnd] (const std::pair<double, double>& n) { return n.second < 0.0 || n.first >= passEnd; }),
+                     passNotes.end());
+    if (passEnd <= passStart)
+    {
+        passNotes.clear();
+        return;
+    }
 
     const juce::SpinLock::ScopedTryLockType lock (learnLock);
     if (! lock.isLocked() || learnedRanges.size() >= learnedRanges.capacity()

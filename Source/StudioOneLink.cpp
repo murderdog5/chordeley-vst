@@ -152,9 +152,13 @@ namespace chordeley
         waitingId = {};
     }
 
-    juce::String StudioOneLink::signatureOf (const LinkRequest& r, const juce::String& targetName)
+    juce::String StudioOneLink::signatureOf (const LinkRequest& r, const juce::String& targetName) const
     {
-        return linkRequestToJson (r, {}, targetName, {});
+        if (r.rhythmMap.empty() || learnedMapInUse)
+            return linkRequestToJson (r, {}, targetName, {});
+        auto withoutMap = r;
+        withoutMap.rhythmMap.clear();
+        return linkRequestToJson (withoutMap, {}, targetName, {});
     }
 
     void StudioOneLink::tick (double nowMs)
@@ -267,6 +271,7 @@ namespace chordeley
 
             if (trackName.isNotEmpty())
                 target = trackName;
+            learnedMapInUse = parsed.getProperty ("rhythmSource", {}).toString() == "playback";
             // 書き込み先が決まったので、次回の比較用に「決まった後の内容」で覚える
             lastWrittenSignature = signatureOf (waitingRequest, target);
             failedSignature = {};
@@ -332,6 +337,7 @@ namespace chordeley
         tree.setProperty ("target", target, nullptr);
         tree.setProperty ("written", lastWrittenSignature, nullptr);
         tree.setProperty ("hasPrev", hasPrevRange, nullptr);
+        tree.setProperty ("learnedMap", learnedMapInUse, nullptr);
         tree.setProperty ("prevStart", prevStart, nullptr);
         tree.setProperty ("prevEnd", prevEnd, nullptr);
         return tree;
@@ -348,6 +354,7 @@ namespace chordeley
         target = tree.getProperty ("target").toString();
         lastWrittenSignature = tree.getProperty ("written").toString();
         hasPrevRange = (bool) tree.getProperty ("hasPrev", false);
+        learnedMapInUse = (bool) tree.getProperty ("learnedMap", false);
         prevStart = (double) tree.getProperty ("prevStart", 0.0);
         prevEnd = (double) tree.getProperty ("prevEnd", 0.0);
         enabled = ! (bool) tree.getProperty ("enabled", false);   // 次の行で状態表示ごと切り替える

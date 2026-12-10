@@ -11,6 +11,7 @@ const fileName = (url) => url.replace(MAILBOX, "");
 
 // mode "real"：実際の Studio One で起きたこと（deleteEvent では消えない）を真似る。removeEvent はすぐ消える
 // mode "none"：消す機能がない
+// mode "partsOnly"：removeEvent はパートだけ消せて、ノートは消せない
 function makeSong(mode = "real") {
   const deleted = [];
   const mkTrack = (name) => ({ name, parts: [], createIterator() { return iter(this.parts.filter(p => !p.deleted)); } });
@@ -45,7 +46,8 @@ function makeSong(mode = "real") {
       newMediaTime: () => time(0),
       executeImmediately: false,
       deleteEvent: mode === "real" ? () => {} : undefined,   // トラック単位の編集では効かなかった
-      removeEvent: mode === "real" ? function (ev) { if (this.executeImmediately) { ev.deleted = true; if (ev._orig) ev._orig.deleted = true; } } : undefined,
+      removeEvent: mode === "real" ? function (ev) { if (this.executeImmediately) { ev.deleted = true; if (ev._orig) ev._orig.deleted = true; } }
+                 : mode === "partsOnly" ? function (ev) { if (this.executeImmediately && ev.createSequenceIterator) ev.deleted = true; } : undefined,
       root: { createFunctions(kind) {
         if (kind === "MusicPartFunctions") return { addMusicPart: (s, e, t) => mkPart(t, s.seconds, e.seconds) };
         if (kind === "MusicFunctions") return {
@@ -217,6 +219,71 @@ ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消す�
   ok(r4.ok && r4.rhythmTrack === "再生で覚えた位置" && r4.rhythm === undefined
      && placed === "48@0+0.5 52@0+0.5 55@0+0.5 55@1+1 59@1+1 62@1+1 48@3.5+0.5 52@3.5+0.5 55@3.5+0.5",
      "再生で覚えた位置があれば、その位置で書く: " + placed);
+}
+
+// ===== ノートだけ編集：同じ範囲を覆うパートがあれば、パートは残して中のノートだけ入れ替える =====
+{
+  const s6 = makeSong();
+  const pianoT = s6.tracks[1];
+  const F = [53, 57, 60];
+  let r6 = runTask(s6, { id: "e1", target: "Piano", startSeconds: 0, endSeconds: 4, clear: [[0, 4]], velocity: 0.5, notes: notesOf([C, G], 4) });
+  const first = live(pianoT)[0];
+  ok(r6.ok && r6.reusedPart === false, "1回目はパートを作る");
+
+  // コードを1か所（G → F）変えて書き直す：同じパートのまま、ノートだけ F に
+  r6 = runTask(s6, { id: "e2", target: "Piano", startSeconds: 0, endSeconds: 4, clear: [[0, 4], [0, 4]], velocity: 0.5, notes: notesOf([C, F], 4) });
+  const pitches = liveNotes(first).map(n => n.pitch + "@" + n.startTime.time).join(" ");
+  ok(r6.ok && r6.reusedPart === true && r6.deletedParts === 0 && r6.deletedNotes === 6 && live(pianoT).length === 1 && live(pianoT)[0] === first,
+     "コードを変えても、パートは同じ物のまま（作り直さない）: " + JSON.stringify(r6));
+  ok(pitches === "48@0 52@0 55@0 53@4 57@4 60@4", "中のノートだけ C F に入れ替わる: " + pitches);
+
+  // 進行が短くなった（C だけ・0〜2秒）：パートは残し、0〜4秒にあったノートは全部消して C だけ
+  r6 = runTask(s6, { id: "e3", target: "Piano", startSeconds: 0, endSeconds: 2, clear: [[0, 2], [0, 4]], velocity: 0.5, notes: notesOf([C], 4) });
+  ok(r6.ok && r6.reusedPart === true && live(pianoT)[0] === first && liveNotes(first).map(n => n.pitch).join(",") === "48,52,55",
+     "短くなってもパートは残り、余ったノートは消える");
+
+  // 重なって残っていた同じ位置のパートは1つにまとめる（前の不具合で重なったもの）
+  s6.mkPart(pianoT, 0, 4, [{ pitch: 40, startTime: { time: 0 }, length: 1 }]);
+  r6 = runTask(s6, { id: "e4", target: "Piano", startSeconds: 0, endSeconds: 2, clear: [[0, 2], [0, 4]], velocity: 0.5, notes: notesOf([G], 4) });
+  ok(r6.ok && r6.reusedPart === true && live(pianoT).length === 1 && live(pianoT)[0] === first, "重なった同じ位置のパートは消して1つにする");
+}
+
+// ===== 長いパートの途中に書く：パートの頭からずらして入れる。範囲外のノートは残す =====
+{
+  const s7 = makeSong();
+  const pianoT = s7.tracks[1];
+  const big = s7.mkPart(pianoT, 0, 8, [{ pitch: 40, startTime: { time: 4 }, length: 1 }, { pitch: 41, startTime: { time: 12 }, length: 1 }]);
+  const r7 = runTask(s7, { id: "l1", target: "Piano", startSeconds: 2, endSeconds: 4, clear: [[2, 4]], velocity: 0.5, notes: notesOf([C], 4) });
+  const placed = liveNotes(big).map(n => n.pitch + "@" + n.startTime.time).join(" ");
+  ok(r7.ok && r7.reusedPart === true && live(pianoT).length === 1 && placed === "41@12 48@4 52@4 55@4",
+     "0〜8秒のパートの 2〜4秒（4拍目〜）に書き、範囲外（12拍目）のノートは残す: " + placed);
+}
+
+// ===== ノートを消せない Studio One：これまで通りパートごと作り直す（重ならない） =====
+{
+  const s8 = makeSong("partsOnly");
+  const pianoT = s8.tracks[1];
+  runTask(s8, { id: "p1", target: "Piano", startSeconds: 0, endSeconds: 4, clear: [[0, 4]], velocity: 0.5, notes: notesOf([C, G], 4) });
+  const r8 = runTask(s8, { id: "p2", target: "Piano", startSeconds: 0, endSeconds: 4, clear: [[0, 4], [0, 4]], velocity: 0.5, notes: notesOf([G, C], 4) });
+  ok(r8.ok && r8.reusedPart === false && /作り直し/.test(r8.reuseCheck) && live(pianoT).length === 1 && liveNotes(live(pianoT)[0]).length === 6,
+     "ノートを消せなければ、パートごと作り直す（重ならない）: " + r8.reuseCheck);
+}
+
+// ===== リズム入力でも、コードを変えたらノートだけ入れ替える =====
+{
+  const s9 = makeSong();
+  const [chordeleyT, pianoT] = s9.tracks;
+  const rnote = (t, len) => ({ pitch: 12, startTime: { time: t }, endTime: { time: t + len } });
+  s9.mkPart(chordeleyT, 0, 2, [rnote(0, 0.5), rnote(1, 1), rnote(3.5, 0.5)]);
+  const rreq = (id, chords, clear) => ({ id, target: "Piano", self: "", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5, clear,
+      rhythm: { track: "", pitch: 12, startBeat: 0 }, chords });
+  runTask(s9, rreq("k1", [C, G, C], []));
+  const first = live(pianoT)[0];
+  const r9 = runTask(s9, rreq("k2", [C, C, G], [[0, 2]]));
+  const placed = liveNotes(first).map(n => n.pitch + "@" + n.startTime.time).join(" ");
+  ok(r9.ok && r9.reusedPart === true && live(pianoT).length === 1 && live(pianoT)[0] === first
+     && placed === "48@0 52@0 55@0 48@1 52@1 55@1 55@3.5 59@3.5 62@3.5",
+     "リズム入力でもパートはそのまま、ノートだけ入れ替わる: " + placed);
 }
 
 console.log("ALL PASSED (" + passed + ")");
