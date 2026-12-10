@@ -9,7 +9,9 @@ const files = {};   // 受け渡し用フォルダの中身（名前 → 文字�
 const MAILBOX = "file:///C:/Users/Public/Chordeley/mailbox/";
 const fileName = (url) => url.replace(MAILBOX, "");
 
-function makeSong() {
+// mode "real"：実際の Studio One で起きたこと（deleteEvent では消えない）を真似る。removeEvent はすぐ消える
+// mode "none"：消す機能がない
+function makeSong(mode = "real") {
   const deleted = [];
   const mkTrack = (name) => ({ name, parts: [], createIterator() { return iter(this.parts.filter(p => !p.deleted)); } });
   const tracks = [mkTrack("Chordeley"), mkTrack("Piano"), mkTrack("Bass")];
@@ -28,7 +30,9 @@ function makeSong() {
     mainTrackList,
     functions: {
       newMediaTime: () => time(0),
-      deleteEvent: (ev) => deleted.push(ev),   // Studio One と同じく、実際に消えるのは編集の後
+      executeImmediately: false,
+      deleteEvent: mode === "real" ? () => {} : undefined,   // トラック単位の編集では効かなかった
+      removeEvent: mode === "real" ? function (ev) { if (this.executeImmediately) ev.deleted = true; } : undefined,
       root: { createFunctions(kind) {
         if (kind === "MusicPartFunctions") return { addMusicPart: (s, e, t) => mkPart(t, s.seconds, e.seconds) };
         if (kind === "MusicFunctions") return {
@@ -98,10 +102,18 @@ const user = song.mkPart(piano, 3, 8, [{ pitch: 70, startTime: { time: 0 } }, { 
 // 2回目：宛先 Piano、コードを3つにして 0〜6秒。前回の範囲 0〜4秒 も消す
 song.selected.list = [bass];   // 選択が変わっても宛先は Piano のまま
 r = runTask(song, { id: "b", target: "Piano", startSeconds: 0, endSeconds: 6, clear: [[0, 6], [0, 4]], velocity: 0.5, notes: notesOf([C, G, C], 4) });
-ok(r.ok && r.track === "Piano" && r.added === 9 && r.deletedParts === 1, "宛先 Piano に書き直し、前のパートは丸ごと消す: " + JSON.stringify(r));
+ok(r.ok && r.track === "Piano" && r.added === 9 && r.deletedParts === 1 && r.removedWith === "removeEvent" && r.message === "", "宛先 Piano に書き直し、前のパートは removeEvent で丸ごと消す: " + JSON.stringify(r));
 ok(live(bass).length === 0, "選択中の Bass には書かない");
 ok(liveNotes(user).length === 1 && liveNotes(user)[0].pitch === 72 && r.deletedNotes === 1,
    "はみ出すユーザーのパートは、範囲内（6拍目）のノートだけ消え、範囲外（14拍目）は残る");
+
+// 消す機能がないときは、理由を返す
+{
+  const s2 = makeSong("none");
+  runTask(s2, { id: "n1", target: "Piano", startSeconds: 0, endSeconds: 2, clear: [[0, 2]], velocity: 0.5, notes: notesOf([C], 4) });
+  const r2 = runTask(s2, { id: "n2", target: "Piano", startSeconds: 0, endSeconds: 2, clear: [[0, 2]], velocity: 0.5, notes: notesOf([C], 4) });
+  ok(r2.ok && /消せませんでした/.test(r2.message) && /使える機能：なし/.test(r2.message), "消せないときは理由を表示: " + r2.message);
+}
 
 // 宛先の名前が見つからない
 r = runTask(song, { id: "c", target: "Strings", startSeconds: 0, endSeconds: 2, clear: [], velocity: 0.5, notes: notesOf([C], 4) });

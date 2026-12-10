@@ -11,7 +11,8 @@
       "velocity": 0.709,                     ← 0〜1
       "notes": [{ "pitch": 48, "beat": 0, "length": 4 }, ...] }  ← beat・length は範囲の頭からの拍（4分音符=1）
 
-  消し方：範囲にすっぽり入るパートはパートごと消す。はみ出すパートは、範囲内で始まるノートだけ消す。
+  消し方：範囲にすっぽり入るパートはパートごと消す（removeEvent ですぐ消し、消えたか確かめる）。
+        はみ出すパートは、範囲内で始まるノートだけ消す。
   部品の呼び方は studio-one-mcp（MIT ライセンス）を参考にした https://github.com/NeanderthalMan/studio-one-mcp
 */
 
@@ -143,46 +144,97 @@ function cwOverlaps(s, e, ranges) {
 	return false;
 }
 
-function cwDeleter(context, mf) {
-	var fns = context.functions;
-	if (cwHas(fns, "deleteEvent")) return function (ev) { fns.deleteEvent(ev); };
-	if (cwHas(mf, "deleteEvent")) return function (ev) { mf.deleteEvent(ev); };
-	if (cwHas(fns, "removeEvent")) return function (ev) { fns.removeEvent(ev); };
-	return null;
+// 消し方の候補。トラック単位の編集では removeEvent（すぐ消える）が使われている（studio-one-mcp の区間削除と同じ）
+// deleteEvent は「ノート単位の編集」では効いたが、トラック単位では効かないことがあるので最後の手段にする
+function cwRemovers(context, mp, mf) {
+	var fns = context.functions, out = [];
+	var immediate = function (owner, key, label) {
+		if (!cwHas(owner, key)) return;
+		out.push({ label: label, run: function (ev) {
+			owner.executeImmediately = true;
+			try { owner[key](ev); } finally { owner.executeImmediately = false; }
+		} });
+	};
+	immediate(fns, "removeEvent", "removeEvent");
+	immediate(mp, "removeEvent", "MusicPartFunctions.removeEvent");
+	immediate(mf, "removeEvent", "MusicFunctions.removeEvent");
+	immediate(mf, "deleteEvent", "MusicFunctions.deleteEvent");
+	if (cwHas(fns, "deleteEvent")) out.push({ label: "deleteEvent", deferred: true, run: function (ev) { fns.deleteEvent(ev); } });
+	return out;
+}
+
+function cwRangeParts(track, ranges, inside) {
+	var out = [], parts = cwIterate(track) || [];
+	for (var i = 0; i < parts.length; i++) {
+		var s = cwSeconds(parts[i].startTime), e = cwSeconds(parts[i].endTime);
+		if (s === null || e === null || !cwOverlaps(s, e, ranges)) continue;
+		if (cwInside(s, e, ranges) === inside) out.push(parts[i]);
+	}
+	return out;
 }
 
 // 消す範囲にかかっているパートとノートを消す
-function cwClear(context, track, ranges, mf) {
-	var result = { parts: 0, notes: 0, skipped: 0 };
+function cwClear(context, track, ranges, mp, mf) {
+	var result = { parts: 0, notes: 0, skipped: 0, left: 0, used: "", tried: [] };
 	if (!ranges.length) return result;
-	var del = cwDeleter(context, mf);
-	var parts = cwIterate(track) || [];
+	var removers = cwRemovers(context, mp, mf);
+	if (!removers.length) { result.left = cwRangeParts(track, ranges, true).length; return result; }
+
+	// 1. 範囲にすっぽり入るパート：消えたか確かめながら、効く方法を探す
+	var before = cwRangeParts(track, ranges, true).length;
+	for (var m = 0; m < removers.length; m++) {
+		var targets = cwRangeParts(track, ranges, true);
+		if (!targets.length) break;
+		result.tried.push(removers[m].label);
+		for (var i = 0; i < targets.length; i++) {
+			try { removers[m].run(targets[i]); } catch (e) {}
+		}
+		if (removers[m].deferred) { result.used = removers[m].label + "（編集の後で消える）"; result.parts = targets.length; break; }
+		var after = cwRangeParts(track, ranges, true).length;
+		if (after < targets.length) { result.used = removers[m].label; }
+		if (after === 0) break;
+	}
+	if (!result.parts) result.parts = before - cwRangeParts(track, ranges, true).length;
+	if (!/編集の後/.test(result.used)) result.left = cwRangeParts(track, ranges, true).length;
+
+	// 2. はみ出すパート：範囲内で始まるノートだけ消す
 	var beatRanges = [];
 	for (var r = 0; r < ranges.length; r++) {
 		var bs = cwBeats(context, ranges[r][0]), be = cwBeats(context, ranges[r][1]);
 		if (bs !== null && be !== null) beatRanges.push([bs, be]);
 	}
-
-	for (var i = 0; i < parts.length; i++) {
-		var p = parts[i];
-		var s = cwSeconds(p.startTime), e = cwSeconds(p.endTime);
-		if (s === null || e === null || !cwOverlaps(s, e, ranges)) continue;
-
-		if (del && cwInside(s, e, ranges)) { del(p); result.parts++; continue; }
-
-		// はみ出すパート：範囲内で始まるノートだけ消す
-		var notes = cwIterate(p), partBeat = cwBeats(context, s);
-		if (!del || notes === null || partBeat === null) { result.skipped++; continue; }
+	var partial = cwRangeParts(track, ranges, false);
+	var noteRemover = null;
+	for (var q = 0; q < removers.length; q++) if (removers[q].label === result.used.replace(/（.*$/, "")) noteRemover = removers[q];
+	if (!noteRemover) noteRemover = removers[0];
+	for (var k = 0; k < partial.length; k++) {
+		var p = partial[k], notes = cwIterate(p), partBeat = cwBeats(context, cwSeconds(p.startTime));
+		if (notes === null || partBeat === null) { result.skipped++; continue; }
 		for (var n = 0; n < notes.length; n++) {
 			var st = notes[n].startTime;
 			if (!st || typeof st.time !== "number") continue;
 			var abs = partBeat + st.time;
-			for (var k = 0; k < beatRanges.length; k++) {
-				if (abs >= beatRanges[k][0] - CW_EPS && abs < beatRanges[k][1] - CW_EPS) { del(notes[n]); result.notes++; break; }
+			for (var b = 0; b < beatRanges.length; b++) {
+				if (abs >= beatRanges[b][0] - CW_EPS && abs < beatRanges[b][1] - CW_EPS) {
+					try { noteRemover.run(notes[n]); result.notes++; } catch (e2) {}
+					break;
+				}
 			}
 		}
 	}
 	return result;
+}
+
+function cwAvailable(context, mp, mf) {
+	var names = [];
+	var probe = function (owner, prefix) {
+		var keys = ["removeEvent", "deleteEvent", "removeEvents", "deleteEvents", "removePart", "deletePart"];
+		for (var i = 0; i < keys.length; i++) if (cwHas(owner, keys[i])) names.push(prefix + keys[i]);
+	};
+	probe(context.functions, "");
+	probe(mp, "MusicPartFunctions.");
+	probe(mf, "MusicFunctions.");
+	return names.length ? names.join(", ") : "なし";
 }
 
 function cwWriteNotes(context, track, req) {
@@ -196,7 +248,10 @@ function cwWriteNotes(context, track, req) {
 	var ranges = Array.isArray(req.clear) ? req.clear.filter(function (x) {
 		return Array.isArray(x) && typeof x[0] === "number" && typeof x[1] === "number" && x[1] > x[0];
 	}) : [];
-	var cleared = cwClear(context, track, ranges, mf);
+	var cleared = cwClear(context, track, ranges, mp, mf);
+	if (cleared.left > 0)
+		cleared.warning = "古いパートを " + cleared.left + " 個消せませんでした（試した方法：" +
+			(cleared.tried.join(", ") || "なし") + " / 使える機能：" + cwAvailable(context, mp, mf) + "）";
 
 	var notes = Array.isArray(req.notes) ? req.notes : [];
 	if (!notes.length) return { added: 0, cleared: cleared };
@@ -245,9 +300,10 @@ function cwRun(context) {
 		out.added = r.added;
 		out.deletedParts = r.cleared.parts;
 		out.deletedNotes = r.cleared.notes;
-		out.message = r.cleared.skipped
-			? "一部のパートの中身を消せませんでした（" + r.cleared.skipped + " 個）"
-			: "";
+		out.removedWith = r.cleared.used;
+		out.message = r.cleared.warning
+			? r.cleared.warning
+			: r.cleared.skipped ? "一部のパートの中身を消せませんでした（" + r.cleared.skipped + " 個）" : "";
 	} catch (err) {
 		out.ok = false;
 		out.message = "エラー：" + (err && err.message ? err.message : String(err));

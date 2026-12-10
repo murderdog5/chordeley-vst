@@ -239,7 +239,8 @@ namespace chordeley
                         + juce::String (added) + juce::String::fromUTF8 (" 音）");
             if (message.isNotEmpty())
                 text << " / " << message;
-            setStatus (State::done, text);
+            // 書けたが注意がある（例：古いパートを消せなかった）ときは赤で見せる
+            setStatus (message.isNotEmpty() ? State::failed : State::done, text);
             return;
         }
 
