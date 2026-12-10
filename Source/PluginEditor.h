@@ -110,6 +110,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voicingAttachment;
     juce::ToggleButton bassToggle;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bassAttachment;
+    juce::ComboBox registerBox;   // 音域（C2〜B2 / C3〜B3 / C4〜B4）
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> registerAttachment;
 
     // おすすめ（Chordeley アプリの推薦エンジンに問い合わせる）
     juce::Label recommendLabel, recommendInfo, adventureLabel, modelLabel;

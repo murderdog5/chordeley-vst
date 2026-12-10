@@ -232,11 +232,25 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     voicingLabel.setJustificationType (juce::Justification::centredRight);
     voicingBox.addItem (jp ("積み上げ"), 1);
     voicingBox.addItem (jp ("高さをそろえる"), 2);
-    voicingBox.setTooltip (jp ("積み上げ：ルートから上に積む（Am = A2 C3 E3）\n"
-                               "高さをそろえる：どのコードも C2〜B2 に入れる（Am = C2 E2 A2）"));
+    voicingBox.addItem (jp ("なめらかにつなぐ"), 3);
+    voicingBox.addItem (jp ("広げる"), 4);
+    voicingBox.setTooltip (jp ("音域 C3〜B3 の例\n"
+                               "積み上げ：ルートから上に積む（Am = A3 C4 E4）\n"
+                               "高さをそろえる：どのコードも C3〜B3 に入れる（Am = C3 E3 A3）\n"
+                               "なめらかにつなぐ：前のコードから動く音が一番少ない形（C→G = C3 E3 G3 → B2 D3 G3）\n"
+                               "広げる：そろえた形の上から2番目の音を1オクターブ下げる（C = E2 C3 G3）"));
     addAndMakeVisible (voicingBox);
     voicingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         processor.parameters, "voicing", voicingBox);
+
+    // 音域：和音を置く高さ（ベース音は C1〜B1 のまま）
+    registerBox.addItem (jp ("C2〜B2"), 1);
+    registerBox.addItem (jp ("C3〜B3"), 2);
+    registerBox.addItem (jp ("C4〜B4"), 3);
+    registerBox.setTooltip (jp ("和音を置く高さ（Studio One の呼び方。C3 = 60）。ベース音は C1〜B1 のまま"));
+    addAndMakeVisible (registerBox);
+    registerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.parameters, "register", registerBox);
 
     // ベース音：ルートを1オクターブ下（C1〜B1）に足して、いつも一番下に置く
     bassToggle.setButtonText (jp ("ベース音"));
@@ -274,8 +288,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         s.numerator = processor.getHostNumerator();
         s.denominator = processor.getHostDenominator();
         s.velocity = processor.getVelocity();
-        s.voicing = processor.getVoicing();
-        s.bass = processor.getBassNote();
+        s.voicing = processor.getVoicingOptions();
 
         // リズム入力：Studio One から読んだリズム音の位置で並べる
         if (processor.isRhythmMode())
@@ -755,8 +768,8 @@ void ChordeleyEditor::resized()
     strip.setSize (juce::jmax (strip.getPreferredWidth(), stripRow.getWidth()), ChordStrip::cellSize + 16);
 
     auto actionRow = area.removeFromTop (34);
-    // 狭い画面ではボタンを縮める（例：幅 920 → 124、最小の 760 → 90）
-    const int buttonWidth = juce::jlimit (90, 130, (actionRow.getWidth() - 160 - 16 - 16 - 76 - 6 - 130 - 8 - 96 - 12) / 3);
+    // 狭い画面ではボタンを縮める（例：幅 920 → 92、それより狭いと 90）
+    const int buttonWidth = juce::jlimit (90, 130, (actionRow.getWidth() - 140 - 16 - 16 - 76 - 6 - 146 - 6 - 92 - 8 - 96 - 12) / 3);
     addButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
     actionRow.removeFromLeft (8);
     insertButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
@@ -765,7 +778,9 @@ void ChordeleyEditor::resized()
     actionRow.removeFromLeft (16);
     voicingLabel.setBounds (actionRow.removeFromLeft (76));
     actionRow.removeFromLeft (6);
-    voicingBox.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    voicingBox.setBounds (actionRow.removeFromLeft (146).reduced (0, 2));
+    actionRow.removeFromLeft (6);
+    registerBox.setBounds (actionRow.removeFromLeft (92).reduced (0, 2));
     actionRow.removeFromLeft (8);
     bassToggle.setBounds (actionRow.removeFromLeft (96));
     actionRow.removeFromLeft (12);

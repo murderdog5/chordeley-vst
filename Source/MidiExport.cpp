@@ -46,11 +46,12 @@ namespace chordeley
         notes.addEvent (juce::MidiMessage::textMetaEvent (3, title), 0.0);
 
         const auto velocity = (juce::uint8) juce::jlimit (1, 127, s.velocity);
+        const auto voiced = voiceProgression (chords, s.voicing);
         for (size_t i = 0; i < chords.size(); ++i)
         {
             const double start = startTickOf (i);
             const double end = endTickOf (i);
-            for (auto n : chordToNotes (chords[i], s.voicing, s.bass))
+            for (auto n : voiced[i])
             {
                 notes.addEvent (juce::MidiMessage::noteOn (1, n, velocity), start);
                 notes.addEvent (juce::MidiMessage::noteOff (1, n), end);

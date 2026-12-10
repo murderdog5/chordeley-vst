@@ -75,7 +75,8 @@ public:
     void updateTrackProperties (const TrackProperties& properties) override;
     int getStartBar() const;
     int getVelocity() const;
-    chordeley::Voicing getVoicing() const;   // 積み上げ / 高さをそろえる
+    chordeley::Voicing getVoicing() const;   // 積み上げ / 高さをそろえる / なめらかにつなぐ / 広げる
+    chordeley::VoicingOptions getVoicingOptions() const;   // 種類・音域・ベース音
     bool getBassNote() const;                // ルートを一番下に足すか
 
     // 推薦（Chordeley アプリに問い合わせる）
@@ -124,8 +125,8 @@ private:
     // 音を出す側（オーディオスレッド）が使う写し
     std::vector<chordeley::Chord> audioProgression;
     int audioVersion = -1;
-    chordeley::Voicing audioVoicing = chordeley::Voicing::stack;
-    bool audioBass = false;
+    chordeley::VoicingOptions audioOptions;
+    std::vector<std::vector<int>> audioVoiced;   // コードごとの音（進行・ボイシングが変わったときだけ決め直す）
     int currentIndex = -1;
     std::vector<int> soundingNotes;
 

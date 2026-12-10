@@ -31,6 +31,12 @@ namespace
         Chord c; c.root = root; c.third = third; c.seventh = seventh; return c;
     }
 
+    // 音域を C2〜B2 にした本体（これまでの確認と同じ高さ・48 からで比べるため。既定は C3〜B3）
+    struct C2Processor : ChordeleyProcessor
+    {
+        C2Processor() { parameters.getParameter ("register")->setValueNotifyingHost (0.0f); }
+    };
+
     struct Event { juce::int64 sample; bool on; int note; };
 
     // 再生を numBlocks ブロック分進め、出てきたMIDIを全体の位置付きで返す
@@ -184,7 +190,7 @@ int main (int argc, char** argv)
 
     std::cout << "2. 1小節ずつ再生（C, G, Am, 空, F）" << std::endl;
     {
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         p.setPlayHead (&head);
         p.setRateAndBufferSizeDetails (sr, block);
@@ -206,7 +212,7 @@ int main (int argc, char** argv)
 
     std::cout << "3. 1/4小節ずつ・開始小節3" << std::endl;
     {
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         p.setPlayHead (&head);
         p.setRateAndBufferSizeDetails (sr, block);
@@ -227,7 +233,7 @@ int main (int argc, char** argv)
 
     std::cout << "4. 再生中にコードを変えると、その場で鳴り直す" << std::endl;
     {
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         p.setPlayHead (&head);
         p.setRateAndBufferSizeDetails (sr, block);
@@ -486,7 +492,7 @@ int main (int argc, char** argv)
             p.setProgression ({ chord (0), chord (7), chord (0) });
         };
 
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         setup (p, head);
         auto ev = play (p, head, 0.0, (int) (beat (4.5) / block) + 1);
@@ -512,7 +518,7 @@ int main (int argc, char** argv)
 
         // 鳴っている途中で止めたノートは覚えない（その位置の前の情報を残す）
         {
-            ChordeleyProcessor h;
+            C2Processor h;
             FakePlayHead headH;
             setup (h, headH);
             h.setRhythmMap (rhythmNotes);
@@ -528,7 +534,7 @@ int main (int argc, char** argv)
         }
 
         // 途中から再生：Studio One から読んだ位置（map）で何番目かを数える
-        ChordeleyProcessor q;
+        C2Processor q;
         FakePlayHead head2;
         setup (q, head2);
         q.setRhythmMap (rhythmNotes);
@@ -536,7 +542,7 @@ int main (int argc, char** argv)
         check (notesOnAt (ev, beat (3.5)) == std::vector<int> { 48, 52, 55 }, u8 ("2拍目から再生しても、3つ目のノートで3つ目のコード C"));
 
         // カーソル位置（開始）を1拍目にすると、1拍目のノートから1つ目のコード
-        ChordeleyProcessor r;
+        C2Processor r;
         FakePlayHead head3;
         setup (r, head3);
         r.setProgression ({ chord (9, Third::min), chord (5) });
@@ -594,7 +600,7 @@ int main (int argc, char** argv)
         }
 
         // 再生：切り替えると、鳴っているコードもその場で鳴り直す
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         p.setPlayHead (&head);
         p.setRateAndBufferSizeDetails (sr, block);
@@ -602,16 +608,16 @@ int main (int argc, char** argv)
         p.setProgression ({ chord (0), chord (9, Third::min) });
         auto ev = run (p, head, 0.0, (int) (bar * 1.5 / block), sr, block, bpm);
         check (notesOnAt (ev, bar) == std::vector<int> { 57, 60, 64 }, u8 ("積み上げで Am: ") + str (notesOnAt (ev, bar)));
-        p.parameters.getParameter ("voicing")->setValueNotifyingHost (1.0f);
+        p.parameters.getParameter ("voicing")->setValueNotifyingHost (p.parameters.getParameterRange ("voicing").convertTo0to1 (1));   // 高さをそろえる
         ev = run (p, head, 6.0, 1, sr, block, bpm);   // 6拍目（Am を鳴らしている途中）
         check (notesOnAt (ev, 0) == std::vector<int> { 48, 52, 57 }, u8 ("切り替えると、鳴っている Am が C2 E2 A2 で鳴り直す: ") + str (notesOnAt (ev, 0)));
 
         // Studio One への書き込みと MIDI ファイル
-        LinkTiming t; t.voicing = p.getVoicing();
+        LinkTiming t; t.voicing.type = p.getVoicing();
         auto req = buildLinkRequest ({ chord (0), chord (7) }, t);
         std::vector<int> g; for (auto& n : req.notes) if (n.beat == 4.0) g.push_back (n.pitch);
         check (g == std::vector<int> { 50, 55, 59 }, u8 ("書き込みも G = D2 G2 B2: ") + str (g));
-        MidiExportSettings ms; ms.voicing = p.getVoicing();
+        MidiExportSettings ms; ms.voicing.type = p.getVoicing();
         auto file = progressionToMidiFile ({ chord (9, Third::min) }, ms);
         std::vector<int> fileNotes;
         for (auto* e : *file.getTrack (1)) if (e->message.isNoteOn()) fileNotes.push_back (e->message.getNoteNumber());
@@ -626,6 +632,55 @@ int main (int argc, char** argv)
         check (restored.getVoicing() == Voicing::close, u8 ("ボイシングの設定が曲ファイルに残る"));
     }
 
+    std::cout << "10b. ボイシングの種類と音域（C→Am→F→G）" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+        const std::vector<Chord> prog { chord (0), chord (9, Third::min), chord (5), chord (7) };
+        auto voiced = [&] (Voicing type, int base, bool bass = false)
+        {
+            VoicingOptions o; o.type = type; o.registerBase = base; o.bass = bass;
+            juce::StringArray parts;
+            for (auto& v : voiceProgression (prog, o)) parts.add (str (v));
+            return parts.joinIntoString (" ");
+        };
+        auto expect = [&] (const juce::String& got, const char* want, const char* what)
+        {
+            check (got == want, u8 (what) + ": " + got);
+        };
+        expect (voiced (Voicing::close, 60), "[60,64,67] [60,64,69] [60,65,69] [62,67,71]", "そろえる・C3〜B3：C3 E3 G3 / C3 E3 A3 / C3 F3 A3 / D3 G3 B3");
+        expect (voiced (Voicing::smooth, 60), "[60,64,67] [60,64,69] [60,65,69] [59,62,67]", "なめらか：Am は G3→A3 だけ、F は E3→F3 だけ動き、G は B2 D3 G3");
+        expect (voiced (Voicing::open, 60), "[52,60,67] [52,60,69] [53,60,69] [55,62,71]", "広げる：上から2番目を下げる（C = E2 C3 G3）");
+        expect (voiced (Voicing::stack, 60), "[60,64,67] [69,72,76] [65,69,72] [67,71,74]", "積み上げ・C3：ルートを C3〜B3 に置いて積む（Am = A3 C4 E4）");
+        expect (voiced (Voicing::close, 72), "[72,76,79] [72,76,81] [72,77,81] [74,79,83]", "そろえる・C4〜B4");
+        expect (voiced (Voicing::smooth, 60, true), "[36,60,64,67] [45,60,64,69] [41,60,65,69] [43,59,62,67]", "ベース音は C1〜B1 のまま（なめらか＋ベース）");
+
+        // 空のセルを挟んでも、その前のコードからなめらかにつなぐ
+        VoicingOptions smooth; smooth.type = Voicing::smooth; smooth.registerBase = 60;
+        auto withRest = voiceProgression ({ chord (5), Chord(), chord (7) }, smooth);
+        check (withRest[1].empty() && withRest[2] == std::vector<int> { 59, 62, 67 }, u8 ("休符の後も、前の F からなめらかに G へ: ") + str (withRest[2]));
+
+        // 広げる＋ベース音で、和音がベース音より低くなるときはベース音をさらに下げる（いつも一番下）
+        VoicingOptions low; low.type = Voicing::open; low.registerBase = 48; low.bass = true;
+        auto b = voiceChord (chord (11), low);
+        check (b.front() == 35 && b[1] == 42, u8 ("B を C2 で広げる（F#1 D#2 B2）→ ベース音は B0: ") + str (b));
+
+        // 本体：既定は C3〜B3。なめらかにして再生すると、G は B2 D3 G3
+        ChordeleyProcessor p;
+        FakePlayHead head;
+        p.setPlayHead (&head);
+        p.setRateAndBufferSizeDetails (sr, block);
+        p.prepareToPlay (sr, block);
+        p.parameters.getParameter ("voicing")->setValueNotifyingHost (p.parameters.getParameterRange ("voicing").convertTo0to1 (2));
+        p.setProgression (prog);
+        auto ev = run (p, head, 0.0, (int) (bar * 4 / block) + 1, sr, block, bpm);
+        check (notesOnAt (ev, bar) == std::vector<int> { 60, 64, 69 } && notesOnAt (ev, bar * 3) == std::vector<int> { 59, 62, 67 },
+               u8 ("既定の C3〜B3・なめらかで再生：Am = C3 E3 A3、G = B2 D3 G3: ") + str (notesOnAt (ev, bar * 3)));
+        check (p.getVoicingOptions().registerBase == 60, u8 ("音域の既定は C3〜B3（60）"));
+        p.parameters.getParameter ("register")->setValueNotifyingHost (1.0f);
+        ev = run (p, head, 13.0, 1, sr, block, bpm);
+        check (notesOnAt (ev, 0) == std::vector<int> { 71, 74, 79 }, u8 ("音域を C4 に変えると、鳴っている G がその場で高くなる: ") + str (notesOnAt (ev, 0)));
+    }
+
     std::cout << "11. ベース音" << std::endl;
     {
         auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
@@ -633,7 +688,7 @@ int main (int argc, char** argv)
         check (chordToNotes (chord (9, Third::min), Voicing::close, true) == std::vector<int> { 45, 48, 52, 57 }, u8 ("そろえる Am ＋ベース → A1 C2 E2 A2: ") + str (chordToNotes (chord (9, Third::min), Voicing::close, true)));
         check (chordToNotes (Chord(), Voicing::stack, true).empty(), u8 ("空のセルはベース音も鳴らさない"));
 
-        ChordeleyProcessor p;
+        C2Processor p;
         FakePlayHead head;
         p.setPlayHead (&head);
         p.setRateAndBufferSizeDetails (sr, block);
@@ -643,10 +698,10 @@ int main (int argc, char** argv)
         p.parameters.getParameter ("bassNote")->setValueNotifyingHost (1.0f);
         auto ev = run (p, head, 1.0, 1, sr, block, bpm);
         check (notesOnAt (ev, 0) == std::vector<int> { 43, 55, 59, 62 }, u8 ("オンにすると、鳴っている G が G1 ＋ G2 B2 D3 で鳴り直す: ") + str (notesOnAt (ev, 0)));
-        LinkTiming t; t.bass = p.getBassNote();
+        LinkTiming t; t.voicing.bass = p.getBassNote();
         auto req = buildLinkRequest ({ chord (0) }, t);
         check (req.notes.size() == 4 && req.notes[0].pitch == 36, u8 ("Studio One への書き込みにもベース音（C1）が入る"));
-        MidiExportSettings ms; ms.bass = true;
+        MidiExportSettings ms; ms.voicing.bass = true;
         auto file = progressionToMidiFile ({ chord (0) }, ms);
         int lowest = 127;
         for (auto* e : *file.getTrack (1)) if (e->message.isNoteOn()) lowest = juce::jmin (lowest, e->message.getNoteNumber());

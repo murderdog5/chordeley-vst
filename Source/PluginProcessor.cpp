@@ -27,7 +27,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChordeleyProcessor::createLa
     layout.add (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "rhythmPitch", 1 }, "Rhythm Note", 0, 127, 12));   // 12 = C-1（Studio One の呼び方）
     layout.add (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "voicing", 1 }, "Voicing", juce::StringArray { "Stack", "Close" }, 0));   // 0 = 積み上げ、1 = 高さをそろえる
+        juce::ParameterID { "voicing", 1 }, "Voicing", juce::StringArray { "Stack", "Close", "Smooth", "Open" }, 0));   // 積み上げ / 高さをそろえる / なめらかにつなぐ / 広げる
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "register", 1 }, "Register", juce::StringArray { "C2-B2", "C3-B3", "C4-B4" }, 1));   // 音域（既定 C3〜B3）
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "bassNote", 1 }, "Bass Note", false));   // ルートを一番下に足す
     {
@@ -72,8 +74,7 @@ ChordeleyProcessor::ChordeleyProcessor()
         timing.rhythmStartBeat = getRhythmStartBeat();
         timing.selfTrack = getHostTrackName();
         timing.rhythmMap = getRhythmMap();
-        timing.voicing = getVoicing();
-        timing.bass = getBassNote();
+        timing.voicing = getVoicingOptions();
         return true;
     };
     link.ringDoorbell = [this] { return doorbell.ring(); };
@@ -214,7 +215,16 @@ int ChordeleyProcessor::getStartBar() const
 
 Voicing ChordeleyProcessor::getVoicing() const
 {
-    return (int) *parameters.getRawParameterValue ("voicing") == 1 ? Voicing::close : Voicing::stack;
+    return (Voicing) juce::jlimit (0, 3, (int) *parameters.getRawParameterValue ("voicing"));
+}
+
+VoicingOptions ChordeleyProcessor::getVoicingOptions() const
+{
+    VoicingOptions o;
+    o.type = getVoicing();
+    o.registerBase = registerBases[juce::jlimit (0, numRegisters - 1, (int) *parameters.getRawParameterValue ("register"))];
+    o.bass = getBassNote();
+    return o;
 }
 
 RecommendSettings ChordeleyProcessor::getRecommendSettings() const
@@ -287,7 +297,9 @@ void ChordeleyProcessor::switchToChord (juce::MidiBuffer& midi, int index, int s
         return;
 
     const auto velocity = (juce::uint8) juce::jlimit (1, 127, getVelocity());
-    for (auto n : chordToNotes (audioProgression[(size_t) index], audioVoicing, audioBass))
+    if (index >= (int) audioVoiced.size())
+        return;
+    for (auto n : audioVoiced[(size_t) index])
     {
         midi.addEvent (juce::MidiMessage::noteOn (1, n, velocity), sample);
         soundingNotes.push_back (n);
@@ -340,17 +352,15 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         }
     }
 
-    // ボイシングやベース音を切り替えたら、鳴っているコードを鳴り直す（編集したときと同じ扱い）
-    if (const auto voicing = getVoicing(); voicing != audioVoicing)
+    // ボイシング・音域・ベース音を切り替えたら、鳴っているコードを鳴り直す（編集したときと同じ扱い）
+    if (const auto options = getVoicingOptions(); options != audioOptions)
     {
-        audioVoicing = voicing;
+        audioOptions = options;
         edited = true;
     }
-    if (const bool bass = getBassNote(); bass != audioBass)
-    {
-        audioBass = bass;
-        edited = true;
-    }
+    // コードごとの音を決め直す（なめらかにつなぐは前のコードに左右されるので、進行全体で決める）
+    if (edited || audioVoiced.size() != audioProgression.size())
+        audioVoiced = voiceProgression (audioProgression, audioOptions);
 
     const int numSamples = buffer.getNumSamples();
     auto* hostPlayHead = getPlayHead();
@@ -391,7 +401,7 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         {
             // 鳴っているコードが編集されたら鳴り直す
             if (rhythmHeld > 0 && currentIndex >= 0 && currentIndex < (int) audioProgression.size()
-                && chordToNotes (audioProgression[(size_t) currentIndex], audioVoicing, audioBass) != soundingNotes)
+                && audioVoiced[(size_t) currentIndex] != soundingNotes)
                 switchToChord (midi, currentIndex, 0);
         }
         const double bpmR = juce::jmax (1.0, position->getBpm().orFallback (120.0));
@@ -434,7 +444,7 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
     else if (edited && index >= 0 && index < count)
     {
-        if (chordToNotes (audioProgression[(size_t) index], audioVoicing, audioBass) != soundingNotes)
+        if (audioVoiced[(size_t) index] != soundingNotes)
             switchToChord (midi, index, 0);
     }
 

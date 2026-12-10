@@ -28,16 +28,18 @@ namespace chordeley
             r.rhythmStartBeat = t.rhythmStartBeat;
             r.startBeat = r.endBeat = t.rhythmStartBeat;
             r.startSeconds = r.endSeconds = t.rhythmStartBeat * secondsPerBeat;
+            const auto voiced = voiceProgression (std::vector<Chord> (chords.begin(), chords.begin() + count), t.voicing);
             for (int i = 0; i < count; ++i)
-                r.chordPitches.push_back (chordToNotes (chords[(size_t) i], t.voicing, t.bass));
+                r.chordPitches.push_back (voiced[(size_t) i]);
             for (auto& m : t.rhythmMap)
                 if (m.first >= t.rhythmStartBeat - 1e-3)
                     r.rhythmMap.push_back (m);
             return r;
         }
 
+        const auto voiced = voiceProgression (std::vector<Chord> (chords.begin(), chords.begin() + count), t.voicing);
         for (int i = 0; i < count; ++i)
-            for (auto pitch : chordToNotes (chords[(size_t) i], t.voicing, t.bass))
+            for (auto pitch : voiced[(size_t) i])
                 r.notes.push_back ({ pitch, i * chordBeats, chordBeats });
 
         return r;

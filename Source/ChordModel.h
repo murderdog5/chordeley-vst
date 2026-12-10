@@ -46,13 +46,34 @@ namespace chordeley
     const juce::StringArray& rootNames();       // C, Db, D, … B
     const juce::StringArray& tensionNames();    // b9, 9, #9, 11, #11, b13, 13
 
-    // ボイシング（音の高さの並べ方）
-    //  stack：ルートから上に積む（例：Am = A2 C3 E3、G = G2 B2 D3）
-    //  close：どの音も C2〜B2（MIDI 48〜59）の1オクターブに入れる（例：Am = C2 E2 A2、G = D2 G2 B2）
-    enum class Voicing { stack = 0, close = 1 };
+    // ボイシング（音の高さの並べ方）。音域の下端を R とする（R = C3 = 60 の例）
+    //  stack ：ルートを R〜R+11 に置いて上に積む（Am = A3 C4 E4）
+    //  close ：どの音も R〜R+11 の1オクターブに入れる（Am = C3 E3 A3、G = D3 G3 B3）
+    //  smooth：前のコードから動く音が一番少ない形を選ぶ（C→Am→F→G = C3 E3 G3 → C3 E3 A3 → C3 F3 A3 → B2 D3 G3）
+    //  open  ：close の上から2番目の音を1オクターブ下げて広げる（C = E2 C3 G3）
+    enum class Voicing { stack = 0, close = 1, smooth = 2, open = 3 };
 
-    // bass = true：ルートの音を C1〜B1（MIDI 36〜47）に1つ足して、いつも一番下に置く
-    //  例：積み上げの C → C1 + C2 E2 G2、高さをそろえる Am → A1 + C2 E2 A2
+    // 音域の下端（Studio One の呼び方）：C2〜B2 = 48、C3〜B3 = 60、C4〜B4 = 72
+    constexpr int registerBases[] { 48, 60, 72 };
+    constexpr int numRegisters = 3;
+
+    struct VoicingOptions
+    {
+        Voicing type = Voicing::stack;
+        int registerBase = 48;   // 音域の下端
+        bool bass = false;       // ルートを C1〜B1（36〜47）に1つ足して、いつも一番下に置く
+
+        bool operator== (const VoicingOptions& o) const { return type == o.type && registerBase == o.registerBase && bass == o.bass; }
+        bool operator!= (const VoicingOptions& o) const { return ! (*this == o); }
+    };
+
+    // コード1つ分の音。previousUpper は前のコードの和音（ベース音を除く。smooth だけが使う。空なら close と同じ）
+    std::vector<int> voiceChord (const Chord& chord, const VoicingOptions& options, const std::vector<int>& previousUpper = {});
+    // 進行全体の音。smooth は前のコードから順につなぐ（空のセルは飛ばし、その前のコードからつなぐ）
+    std::vector<std::vector<int>> voiceProgression (const std::vector<Chord>& chords, const VoicingOptions& options);
+
+    // 従来の呼び方（音域は C2〜B2 = 48）
+    //  例：積み上げの C → C2 E2 G2、bass = true なら C1 + C2 E2 G2
     std::vector<int> chordToNotes (const Chord& chord, Voicing voicing = Voicing::stack, bool bass = false);
     juce::String chordLabel (const Chord& chord);  // 例：Am7, Cmaj7(9), Fsus4
 

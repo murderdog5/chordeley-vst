@@ -19,12 +19,9 @@ namespace chordeley
     // ルートからの距離（半音いくつ上か）
     static const int tensionIntervals[numTensions] = { 13, 14, 15, 17, 18, 20, 21 };
 
-    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing, bool bass)
+    // ルートからの距離（半音いくつ上か）の一覧。例：Am7 → 0, 3, 7, 10
+    static std::vector<int> intervalsOf (const Chord& chord)
     {
-        std::vector<int> notes;
-        if (chord.isBlank())
-            return notes;
-
         std::vector<int> intervals { 0 };
 
         switch (chord.third)
@@ -53,21 +50,149 @@ namespace chordeley
         for (int t = 0; t < numTensions; ++t)
             if (chord.hasTension ((Tension) t))
                 intervals.push_back (tensionIntervals[t]);
+        return intervals;
+    }
 
-        const int rootNote = rootBaseNote + chord.root;
-        for (auto i : intervals)
-        {
-            // close：1オクターブ（48〜59）に折りたたむ。例：A(57) C(60→48) E(64→52) → 48 52 57
-            const int n = voicing == Voicing::close ? rootBaseNote + (chord.root + i) % 12 : rootNote + i;
-            if (n >= 0 && n <= 127 && std::find (notes.begin(), notes.end(), n) == notes.end())
-                notes.push_back (n);
-        }
+    static void addUnique (std::vector<int>& notes, int n)
+    {
+        if (n >= 0 && n <= 127 && std::find (notes.begin(), notes.end(), n) == notes.end())
+            notes.push_back (n);
+    }
 
-        if (bass)   // ルートの1オクターブ下（和音はどちらのボイシングでも 48 以上なので、必ず一番下になる）
-            notes.push_back (rootBaseNote - 12 + chord.root);
-
+    // 1オクターブ（R〜R+11）に入れた形。例：R=60 の Am → 60 64 69
+    static std::vector<int> closeVoicing (const Chord& chord, int base)
+    {
+        std::vector<int> notes;
+        for (auto i : intervalsOf (chord))
+            addUnique (notes, base + (chord.root + i) % 12);
         std::sort (notes.begin(), notes.end());
         return notes;
+    }
+
+    // 2つの和音の「動きの大きさ」：それぞれの音から相手の一番近い音までの距離を足したもの
+    static int movement (const std::vector<int>& a, const std::vector<int>& b)
+    {
+        int total = 0;
+        auto nearest = [] (int n, const std::vector<int>& to)
+        {
+            int best = 128;
+            for (auto m : to) best = juce::jmin (best, std::abs (n - m));
+            return best;
+        };
+        for (auto n : a) total += nearest (n, b);
+        for (auto n : b) total += nearest (n, a);
+        return total;
+    }
+
+    // smooth：close の形を転回（下の音を1オクターブ上げる）し、上下1オクターブずらした中から、
+    // 「前のコードからの動き」＋「音域の真ん中からの離れ具合 × 0.5」が一番小さいものを選ぶ
+    static std::vector<int> smoothVoicing (const Chord& chord, int base, const std::vector<int>& previous)
+    {
+        const auto close = closeVoicing (chord, base);
+        if (previous.empty() || close.empty())
+            return close;
+
+        const double centre = base + 6.0;
+        std::vector<int> best;
+        double bestCost = 1.0e9;
+        const int k = (int) close.size();
+        for (int turn = 0; turn < k; ++turn)
+        {
+            for (int shift = -12; shift <= 12; shift += 12)
+            {
+                std::vector<int> candidate;
+                for (int i = 0; i < k; ++i)
+                    candidate.push_back (close[(size_t) i] + (i < turn ? 12 : 0) + shift);
+                std::sort (candidate.begin(), candidate.end());
+                if (candidate.front() < base - 7 || candidate.back() > base + 19 || candidate.front() < 0 || candidate.back() > 127)
+                    continue;   // 音域から離れすぎ
+                double mean = 0.0;
+                for (auto n : candidate) mean += n;
+                mean /= (double) k;
+                const double cost = movement (previous, candidate) + 0.5 * std::abs (mean - centre);
+                if (cost < bestCost - 1.0e-9)
+                {
+                    bestCost = cost;
+                    best = candidate;
+                }
+            }
+        }
+        return best.empty() ? close : best;
+    }
+
+    // ベース音を除いた和音
+    static std::vector<int> upperVoicing (const Chord& chord, const VoicingOptions& o, const std::vector<int>& previous)
+    {
+        std::vector<int> notes;
+        if (chord.isBlank())
+            return notes;
+
+        switch (o.type)
+        {
+            case Voicing::stack:
+                for (auto i : intervalsOf (chord))
+                    addUnique (notes, o.registerBase + chord.root + i);
+                std::sort (notes.begin(), notes.end());
+                return notes;
+
+            case Voicing::close:
+                return closeVoicing (chord, o.registerBase);
+
+            case Voicing::smooth:
+                return smoothVoicing (chord, o.registerBase, previous);
+
+            case Voicing::open:
+                notes = closeVoicing (chord, o.registerBase);
+                if (notes.size() >= 3 && notes[notes.size() - 2] - 12 >= 0)
+                {
+                    notes[notes.size() - 2] -= 12;   // 上から2番目を1オクターブ下げる
+                    std::sort (notes.begin(), notes.end());
+                }
+                return notes;
+        }
+        return notes;
+    }
+
+    // ベース音を足す：ルートを C1〜B1（36〜47）に置く。和音がそれより低いときは、さらに1オクターブ下げて一番下にする
+    static std::vector<int> withBass (std::vector<int> notes, const Chord& chord, bool bass)
+    {
+        if (! bass || chord.isBlank() || notes.empty())
+            return notes;
+        int b = 36 + chord.root;
+        while (b >= notes.front() && b >= 12)
+            b -= 12;
+        if (b < notes.front())
+            notes.insert (notes.begin(), b);
+        return notes;
+    }
+
+    std::vector<int> voiceChord (const Chord& chord, const VoicingOptions& options, const std::vector<int>& previousUpper)
+    {
+        return withBass (upperVoicing (chord, options, previousUpper), chord, options.bass);
+    }
+
+    std::vector<std::vector<int>> voiceProgression (const std::vector<Chord>& chords, const VoicingOptions& options)
+    {
+        std::vector<std::vector<int>> out;
+        out.reserve (chords.size());
+        std::vector<int> previous;
+        for (auto& c : chords)
+        {
+            auto upper = upperVoicing (c, options, previous);
+            if (! upper.empty())
+                previous = upper;
+            out.push_back (withBass (std::move (upper), c, options.bass));
+        }
+        return out;
+    }
+
+    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing, bool bass)
+    {
+        VoicingOptions o;
+        o.type = voicing;
+        o.registerBase = rootBaseNote;
+        o.bass = bass;
+        return voiceChord (chord, o);
     }
 
     juce::String chordLabel (const Chord& chord)
