@@ -1,0 +1,119 @@
+/*
+  ChordeleyWrite.js を Studio One の代わりの偽物で動かして確かめる（node Tests/studio_one_mock.js）
+  偽物の曲：120BPM（1拍 = 0.5秒）。トラック「Chordeley」「Piano」「Bass」、Piano を選択中
+*/
+"use strict";
+const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
+
+const files = {};   // 受け渡し用フォルダの中身（名前 → 文字列）
+const MAILBOX = "file:///C:/Users/Public/Chordeley/mailbox/";
+const fileName = (url) => url.replace(MAILBOX, "");
+
+function makeSong() {
+  const deleted = [];
+  const mkTrack = (name) => ({ name, parts: [], createIterator() { return iter(this.parts.filter(p => !p.deleted)); } });
+  const tracks = [mkTrack("Chordeley"), mkTrack("Piano"), mkTrack("Bass")];
+  const time = (sec) => ({ seconds: sec, as(fmt) { return fmt === 2 ? this.seconds / 0.5 : this.seconds; } });
+  const mkPart = (track, s, e, notes) => {
+    const p = { startTime: time(s), endTime: time(e), notes: notes || [], track,
+                createIterator() { return iter(this.notes.filter(n => !n.deleted)); } };
+    track.parts.push(p); return p;
+  };
+  const selected = { list: [tracks[1]] };
+  const mainTrackList = {
+    get numTracks() { return tracks.length; }, getTrack: (i) => tracks[i],
+    get numSelectedTracks() { return selected.list.length; }, getSelectedTrack: (i) => selected.list[i]
+  };
+  const context = {
+    mainTrackList,
+    functions: {
+      newMediaTime: () => time(0),
+      deleteEvent: (ev) => deleted.push(ev),   // Studio One と同じく、実際に消えるのは編集の後
+      root: { createFunctions(kind) {
+        if (kind === "MusicPartFunctions") return { addMusicPart: (s, e, t) => mkPart(t, s.seconds, e.seconds) };
+        if (kind === "MusicFunctions") return {
+          createEvent: () => ({ pitch: 0, velocity: 0, startTime: { time: 0 }, length: 0 }),
+          insertEvent: (part, n) => part.notes.push(n),
+          modifyPitch: (n, p) => { n.pitch = p; }, modifyVelocity: (n, v) => { n.velocity = v; },
+          resizeEvent: (n, l) => { n.length = l; }, moveEvent: (n, b) => { n.startTime.time = b; }
+        };
+        return null;
+      } }
+    }
+  };
+  const finishEdit = () => { deleted.forEach(ev => { ev.deleted = true; }); deleted.length = 0; };
+  return { tracks, context, selected, mkPart, finishEdit };
+}
+
+function iter(list) { let i = 0; return { next: () => (i < list.length ? list[i++] : null) }; }
+
+const Host = {
+  Url: (u) => u,
+  IO: {
+    File: (u) => ({ exists: () => fileName(u) in files }),
+    openTextFile: (u) => ({ readLine: () => files[fileName(u)].split("\n")[0], close() {} }),
+    createTextFile: (u) => { files[fileName(u)] = ""; return { writeString: (s) => { files[fileName(u)] += s; }, close() {} }; }
+  },
+  Objects: { getObjectByUrl: () => null },
+  Interfaces: { IEditTask: "IEditTask" },
+  Results: { kResultOk: 0 }
+};
+
+const sandbox = { Host, JSON, Math, Array, String };
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../studio-one/package/ChordeleyWrite.js"), "utf8"), sandbox);
+
+function runTask(song, request) {
+  files["request.json"] = "\uFEFF" + JSON.stringify(request) + "\n";
+  const task = sandbox.createChordeleyWrite();
+  assert.strictEqual(task.performEdit(song.context), 0);
+  song.finishEdit();
+  return JSON.parse(files["result.json"]);
+}
+
+const live = (t) => t.parts.filter(p => !p.deleted);
+const liveNotes = (p) => p.notes.filter(n => !n.deleted);
+let passed = 0;
+function ok(cond, what) { assert.ok(cond, what); console.log("  OK   " + what); passed++; }
+
+const song = makeSong();
+const [chordeleyTrack, piano, bass] = song.tracks;
+const C = [48, 52, 55], G = [55, 59, 62];
+const notesOf = (chords, beats) => chords.flatMap((c, i) => c.map(p => ({ pitch: p, beat: i * beats, length: beats })));
+
+// 1回目：選択中（Piano）へ C G を1小節ずつ（0〜4秒）
+let r = runTask(song, { id: "a", target: "", startSeconds: 0, endSeconds: 4, clear: [[0, 4]], velocity: 0.5, notes: notesOf([C, G], 4) });
+ok(r.ok && r.track === "Piano" && r.added === 6, "選択中の Piano に6音書く: " + JSON.stringify(r));
+ok(live(piano).length === 1 && live(chordeleyTrack).length === 0, "パートは Piano に1つだけ");
+const p1 = live(piano)[0];
+ok(p1.startTime.seconds === 0 && p1.endTime.seconds === 4 && liveNotes(p1)[3].startTime.time === 4 && liveNotes(p1)[3].length === 4, "G は4拍目から4拍");
+
+// 同じ依頼が2回来ても書かない
+r = runTask(song, { id: "a", target: "", startSeconds: 0, endSeconds: 4, clear: [[0, 4]], velocity: 0.5, notes: notesOf([C, G], 4) });
+ok(live(piano).length === 1, "同じ id の依頼は1回だけ");
+
+// ユーザーのパート：範囲を越える 3〜8秒（6拍目と14拍目にノート）を置いておく
+const user = song.mkPart(piano, 3, 8, [{ pitch: 70, startTime: { time: 0 } }, { pitch: 72, startTime: { time: 8 } }]);
+
+// 2回目：宛先 Piano、コードを3つにして 0〜6秒。前回の範囲 0〜4秒 も消す
+song.selected.list = [bass];   // 選択が変わっても宛先は Piano のまま
+r = runTask(song, { id: "b", target: "Piano", startSeconds: 0, endSeconds: 6, clear: [[0, 6], [0, 4]], velocity: 0.5, notes: notesOf([C, G, C], 4) });
+ok(r.ok && r.track === "Piano" && r.added === 9 && r.deletedParts === 1, "宛先 Piano に書き直し、前のパートは丸ごと消す: " + JSON.stringify(r));
+ok(live(bass).length === 0, "選択中の Bass には書かない");
+ok(liveNotes(user).length === 1 && liveNotes(user)[0].pitch === 72 && r.deletedNotes === 1,
+   "はみ出すユーザーのパートは、範囲内（6拍目）のノートだけ消え、範囲外（14拍目）は残る");
+
+// 宛先の名前が見つからない
+r = runTask(song, { id: "c", target: "Strings", startSeconds: 0, endSeconds: 2, clear: [], velocity: 0.5, notes: notesOf([C], 4) });
+ok(!r.ok && /見つかりません/.test(r.message), "宛先がなければエラー: " + r.message);
+
+// 何も選択していない
+song.selected.list = [];
+r = runTask(song, { id: "d", target: "", startSeconds: 0, endSeconds: 2, clear: [], velocity: 0.5, notes: notesOf([C], 4) });
+ok(!r.ok && /選択/.test(r.message), "選択なしならエラー: " + r.message);
+
+// コードが空：消すだけ
+r = runTask(song, { id: "e", target: "Piano", startSeconds: 0, endSeconds: 0, clear: [[0, 6]], velocity: 0.5, notes: [] });
+ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消すだけ（ユーザーのパートは残る）");
+
+console.log("ALL PASSED (" + passed + ")");

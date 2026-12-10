@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ClassFactory>
+	<Version name="chordeley-write" version="0.1" vendor="Chordeley" url=""/>
+	<!-- Chordeley（VST）の進行を、書き込み先トラックのピアノロールへ書く。
+	     Chordeley Link（外部デバイス）から "Track" / "Chordeley Write" として呼ばれる -->
+	<ScriptClass
+		classID="{91C3FC52-0259-472A-8588-54D2467B5E22}"
+		category="EditTask"
+		subCategory="TrackEdit"
+		name="Chordeley Write"
+		sourceFile="ChordeleyWrite.js"
+		functionName="createChordeleyWrite">
+	</ScriptClass>
+</ClassFactory>

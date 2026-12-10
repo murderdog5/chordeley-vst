@@ -1,5 +1,5 @@
-# GitHub上でWindows用の Chordeley.vst3 を作る
-# できたファイルは、Actions の実行結果ページ下部「Artifacts」からダウンロードできる
+# GitHub上でWindows用の Chordeley 一式を作る
+# できたファイルは、Actions の実行結果ページ下部「Artifacts」の Chordeley-Windows からダウンロードできる
 name: Build VST3 (Windows)
 
 on:
@@ -12,6 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check Studio One scripts
+        run: |
+          node --check studio-one/package/ChordeleyWrite.js
+          node --check "studio-one/device/Chordeley Link/ChordeleyLinkComponent.js"
+          node --check "studio-one/device/Chordeley Link/ChordeleyLinkDevice.js"
+          node Tests/studio_one_mock.js
+
       - name: Configure
         run: cmake -B build -DCHORDELEY_BUILD_TESTS=ON
 
@@ -21,8 +28,19 @@ jobs:
       - name: Test
         run: build\ChordeleyTests_artefacts\Release\ChordeleyTests.exe
 
-      - name: Upload VST3
+      - name: Assemble
+        shell: pwsh
+        run: |
+          $out = "dist/Chordeley"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -Recurse build/Chordeley_artefacts/Release/VST3/Chordeley.vst3 $out
+          Compress-Archive -Path studio-one/package/* -DestinationPath dist/Chordeley.zip
+          Move-Item dist/Chordeley.zip "$out/Chordeley.package"
+          Copy-Item -Recurse "studio-one/device/Chordeley Link" $out
+          Copy-Item studio-one/install.bat, studio-one/install.ps1 $out
+
+      - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: Chordeley-VST3-Windows
-          path: build/Chordeley_artefacts/Release/VST3/
+          name: Chordeley-Windows
+          path: dist/

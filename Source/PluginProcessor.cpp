@@ -35,6 +35,76 @@ ChordeleyProcessor::ChordeleyProcessor()
     progression = templates().front().chords;
     audioProgression.reserve (maxChords);
     soundingNotes.reserve (128);
+
+    link.readSource = [this] (std::vector<Chord>& chords, LinkTiming& timing)
+    {
+        if (! hasHostTiming())
+            return false;
+        chords = getProgression();
+        timing.chordBars = getChordLengthBars();
+        timing.startBar = getStartBar();
+        timing.velocity = getVelocity();
+        timing.bpm = getHostBpm();
+        timing.numerator = getHostNumerator();
+        timing.denominator = getHostDenominator();
+        return true;
+    };
+    link.ringDoorbell = [this] { return doorbell.ring(); };
+    linkTimer.callback = [this]
+    {
+        const juce::ScopedLock lock (linkLock);
+        link.tick (juce::Time::getMillisecondCounterHiRes());
+    };
+    linkTimer.startTimer (100);
+}
+
+ChordeleyProcessor::~ChordeleyProcessor()
+{
+    linkTimer.stopTimer();
+}
+
+void ChordeleyProcessor::setLinkEnabled (bool enabled)
+{
+    const juce::ScopedLock lock (linkLock);
+    link.setEnabled (enabled);
+}
+
+bool ChordeleyProcessor::isLinkEnabled() const
+{
+    const juce::ScopedLock lock (linkLock);
+    return link.isEnabled();
+}
+
+void ChordeleyProcessor::linkUseSelectedTrack()
+{
+    const juce::ScopedLock lock (linkLock);
+    link.setEnabled (true);
+    link.useSelectedTrack();
+}
+
+void ChordeleyProcessor::linkWriteNow()
+{
+    const juce::ScopedLock lock (linkLock);
+    link.writeNow();
+}
+
+juce::String ChordeleyProcessor::getLinkStatus() const
+{
+    const juce::ScopedLock lock (linkLock);
+    if (! link.isEnabled())
+        return {};
+    auto text = link.getStatusText();
+    if (link.getState() == StudioOneLink::State::idle)
+        text = link.getTargetName().isEmpty()
+                 ? juce::String::fromUTF8 ("書き込み先：未定（トラックを選んで「選択中のトラックへ」）")
+                 : juce::String::fromUTF8 ("書き込み先：「") + link.getTargetName() + juce::String::fromUTF8 ("」");
+    return text;
+}
+
+StudioOneLink::State ChordeleyProcessor::getLinkState() const
+{
+    const juce::ScopedLock lock (linkLock);
+    return link.getState();
 }
 
 bool ChordeleyProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -139,7 +209,10 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (position.hasValue())
     {
         if (auto bpm = position->getBpm())
+        {
             hostBpm.store (*bpm);
+            hostTimingReceived.store (true);
+        }
         if (auto ts = position->getTimeSignature())
         {
             hostNumerator.store (ts->numerator);
@@ -219,6 +292,11 @@ void ChordeleyProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     state.setProperty ("progression", juce::JSON::toString (juce::var (list), true), nullptr);
     state.setProperty ("title", getTitle(), nullptr);
+    {
+        const juce::ScopedLock lock (linkLock);
+        state.removeChild (state.getChildWithName ("StudioOneLink"), nullptr);
+        state.appendChild (link.saveState(), nullptr);
+    }
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
@@ -241,6 +319,10 @@ void ChordeleyProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     setProgression (chords);
     setTitle (state.getProperty ("title", "Chordeley").toString());
+    {
+        const juce::ScopedLock lock (linkLock);
+        link.loadState (state.getChildWithName ("StudioOneLink"));
+    }
     ++stateVersion;
 }
 

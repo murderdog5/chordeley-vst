@@ -37,6 +37,7 @@ target_sources(Chordeley PRIVATE
     Source/MidiExport.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/StudioOneLink.cpp
 )
 
 target_compile_definitions(Chordeley PUBLIC
@@ -69,6 +70,7 @@ if (CHORDELEY_BUILD_TESTS)
         Source/MidiExport.cpp
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
+        Source/StudioOneLink.cpp
     )
     target_compile_definitions(ChordeleyTests PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Build_Standalone=0)

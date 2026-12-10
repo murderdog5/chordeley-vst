@@ -104,6 +104,11 @@ private:
     chordeley::ChordStrip strip;
     juce::TextButton addButton, insertButton, deleteButton;
 
+    // Studio One へ自動で書く
+    juce::ToggleButton linkToggle;
+    juce::TextButton linkTargetButton, linkRetryButton;
+    juce::Label linkStatusLabel;
+
     // 編集ボタン
     juce::Label rootLabel, thirdLabel, fifthLabel, seventhLabel, tensionLabel;
     std::vector<std::unique_ptr<juce::TextButton>> rootButtons, thirdButtons, fifthButtons,

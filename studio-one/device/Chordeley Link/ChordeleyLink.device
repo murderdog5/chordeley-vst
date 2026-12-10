@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chordeley Link：Chordeley（VST）からの合図を受け取り、「Chordeley Write」を実行するだけの外部デバイス
+     作り方は studio-one-mcp（MIT ライセンス, https://github.com/NeanderthalMan/studio-one-mcp）を参考にした -->
+<DeviceDefinition
+	vendor="Chordeley"
+	name="Chordeley Link"
+	classID="{E4FE9882-C0E7-4F57-92F7-1358D2F7EEC5}"
+	category="Surface"
+	nativeCode="JSControlSurfaceDevice"
+	deviceScriptFile="ChordeleyLinkDevice.js"
+	deviceScriptFile.functionName="createChordeleyLinkDevice"
+	surfaceFile="ChordeleyLink.surface.xml"
+	componentScriptFile="ChordeleyLinkComponent.js"
+	componentScriptFile.functionName="createChordeleyLinkComponent"
+/>

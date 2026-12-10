@@ -319,9 +319,34 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         makeButton (tensionButtons, tensionNames()[t], [this, t] { editSelected ([t] (Chord& c) { c.toggleTension (t); }); })
             .getProperties().set ("tension", (int) t);
 
+    // ----- Studio One へ自動で書く -----
+    linkToggle.setButtonText (jp ("Studio One に反映"));
+    linkToggle.setColour (juce::ToggleButton::textColourId, colours::text);
+    linkToggle.setColour (juce::ToggleButton::tickColourId, colours::accent);
+    linkToggle.setToggleState (processor.isLinkEnabled(), juce::dontSendNotification);
+    linkToggle.onClick = [this] { processor.setLinkEnabled (linkToggle.getToggleState()); };
+    addAndMakeVisible (linkToggle);
+
+    linkTargetButton.setButtonText (jp ("選択中のトラックへ"));
+    linkTargetButton.setTooltip (jp ("Studio One で選んでいるトラックを書き込み先にして、すぐ書きます"));
+    linkTargetButton.onClick = [this]
+    {
+        processor.linkUseSelectedTrack();
+        linkToggle.setToggleState (true, juce::dontSendNotification);
+    };
+    addAndMakeVisible (linkTargetButton);
+
+    linkRetryButton.setButtonText (jp ("もう一度書く"));
+    linkRetryButton.onClick = [this] { processor.linkWriteNow(); };
+    addAndMakeVisible (linkRetryButton);
+
+    linkStatusLabel.setFont (juce::FontOptions (12.0f));
+    linkStatusLabel.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (linkStatusLabel);
+
     setResizable (true, true);
-    setResizeLimits (760, 440, 2000, 900);
-    setSize (920, 470);
+    setResizeLimits (760, 480, 2000, 940);
+    setSize (920, 512);
 
     reloadFromProcessor();
     startTimerHz (30);
@@ -410,6 +435,20 @@ void ChordeleyEditor::timerCallback()
         reloadFromProcessor();
 
     strip.setPlayingIndex (processor.getPlayingIndex());
+
+    const bool linkOn = processor.isLinkEnabled();
+    if (linkToggle.getToggleState() != linkOn)
+        linkToggle.setToggleState (linkOn, juce::dontSendNotification);
+    linkRetryButton.setEnabled (linkOn);
+
+    const auto linkState = processor.getLinkState();
+    const auto linkText = processor.getLinkStatus();
+    linkStatusLabel.setColour (juce::Label::textColourId,
+                               linkState == chordeley::StudioOneLink::State::failed ? colours::danger
+                               : linkState == chordeley::StudioOneLink::State::done ? colours::accent
+                                                                                    : colours::muted);
+    if (linkStatusLabel.getText() != linkText)
+        linkStatusLabel.setText (linkText, juce::dontSendNotification);
 }
 
 void ChordeleyEditor::paint (juce::Graphics& g)
@@ -417,11 +456,22 @@ void ChordeleyEditor::paint (juce::Graphics& g)
     g.fillAll (colours::background);
     g.setColour (colours::border);
     g.drawHorizontalLine (78, 0.0f, (float) getWidth());
+    g.drawHorizontalLine (getHeight() - 10 - 32 - 4, 0.0f, (float) getWidth());
 }
 
 void ChordeleyEditor::resized()
 {
     auto area = getLocalBounds().reduced (14, 10);
+
+    // ----- いちばん下：Studio One へ自動で書く -----
+    auto linkRow = area.removeFromBottom (32);
+    area.removeFromBottom (6);
+    linkToggle.setBounds (linkRow.removeFromLeft (170));
+    linkTargetButton.setBounds (linkRow.removeFromLeft (150).reduced (0, 2));
+    linkRow.removeFromLeft (8);
+    linkRetryButton.setBounds (linkRow.removeFromLeft (110).reduced (0, 2));
+    linkRow.removeFromLeft (12);
+    linkStatusLabel.setBounds (linkRow);
 
     // ----- 上の段 -----
     auto top = area.removeFromTop (60);

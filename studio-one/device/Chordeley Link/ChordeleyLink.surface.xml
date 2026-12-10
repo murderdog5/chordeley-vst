@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 合図（ドアベル）：loopMIDI の「Chordeley」ポートに 1ch のノート119（#77）が来たら、
+     部品の値 chordeleyTick を切り替える → ChordeleyLinkComponent.js の paramChanged が呼ばれる -->
+<ControlSurface>
+	<Controls>
+		<Control name="chordeleyTick" type="trigger" options="receive">
+			<MidiMessage status="#90" address="#77"/>
+		</Control>
+	</Controls>
+	<Mappings>
+		<Global>
+			<Toggle control="chordeleyTick" param="chordeleyTick"/>
+		</Global>
+	</Mappings>
+</ControlSurface>

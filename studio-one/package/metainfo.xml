@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaInformation>
+	<Attribute id="Package:ID" value="chordeley.write"/>
+	<Attribute id="Package:Name" value="Chordeley Write"/>
+	<Attribute id="Package:Vendor" value="Chordeley"/>
+	<Attribute id="Package:Version" value="0.1.0.0"/>
+</MetaInformation>

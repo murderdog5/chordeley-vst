@@ -5,6 +5,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/MidiExport.h"
 #include "../Source/PluginEditor.h"
+#include "../Source/StudioOneLink.h"
 #include <iostream>
 
 using namespace chordeley;
@@ -188,6 +189,116 @@ int main (int argc, char** argv)
         auto file = writeProgressionToTempFile ({ chord (0), chord (7), Chord(), chord (9, Third::min), Chord() }, s);
         check (file.existsAsFile(), juce::String (juce::CharPointer_UTF8 ("書き出せた: ")) + file.getFullPathName());
         std::cout << "MIDIFILE " << file.getFullPathName() << std::endl;
+    }
+
+
+    std::cout << "7. Studio One への書き込み依頼（request.json）" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+
+        LinkTiming t;   // 120BPM・4/4・1コード1小節・開始1小節目
+        auto r = buildLinkRequest ({ chord (0), Chord(), chord (7), Chord(), Chord() }, t);
+        check (r.startSeconds == 0.0 && r.endSeconds == 6.0, u8 ("範囲は0〜6秒（末尾の空白2つは書かない）: ")
+                                                             + juce::String (r.startSeconds) + "-" + juce::String (r.endSeconds));
+        check (r.notes.size() == 6, u8 ("ノートは C の3音 + G の3音 = 6: ") + juce::String ((int) r.notes.size()));
+        check (r.notes[3].pitch == 55 && r.notes[3].beat == 8.0 && r.notes[3].length == 4.0, u8 ("G は8拍目から4拍（間の空白は休符）"));
+
+        t.chordBars = 0.25; t.startBar = 3; t.bpm = 90.0;
+        r = buildLinkRequest ({ chord (0), chord (7) }, t);
+        check (std::abs (r.startSeconds - 8.0 * 60.0 / 90.0) < 1e-9 && r.notes[3].beat == 1.0 && r.notes[3].length == 1.0,
+               u8 ("90BPM・1/4小節・3小節目から：開始 8拍 = 5.333秒、G は1拍目から1拍"));
+
+        auto json = linkRequestToJson (r, "id1", u8 ("ピアノ"), { { 1.0, 2.0 } });
+        auto parsed = juce::JSON::parse (json);
+        check (! json.containsChar ('\n') && parsed.getProperty ("target", {}).toString() == u8 ("ピアノ")
+               && parsed["notes"].size() == 6 && parsed["clear"][0][1] == juce::var (2.0),
+               u8 ("1行のJSONで読み戻せる: ") + json.substring (0, 80));
+
+        // Studio One の代わり：合図が来たら result.json を書く
+        auto box = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("chordeley-link-test");
+        box.deleteRecursively();
+        StudioOneLink link;
+        link.setMailbox (box);
+        std::vector<Chord> source { chord (0), chord (7) };
+        LinkTiming timing;
+        link.readSource = [&] (std::vector<Chord>& c, LinkTiming& tm) { c = source; tm = timing; return true; };
+        int rings = 0;
+        bool studioOneAnswers = true;
+        juce::var lastRequest;
+        link.ringDoorbell = [&]
+        {
+            ++rings;
+            lastRequest = juce::JSON::parse (box.getChildFile ("request.json").loadFileAsString());
+            if (studioOneAnswers)
+                box.getChildFile ("result.json").replaceWithText (
+                    "{\"id\":\"" + lastRequest["id"].toString() + "\",\"ok\":true,\"track\":\"Piano\",\"added\":"
+                    + juce::String (lastRequest["notes"].size()) + ",\"message\":\"\"}\n");
+            return juce::String();
+        };
+
+        double now = 0.0;
+        auto advance = [&] (double ms) { for (double e = 0; e < ms; e += 100.0) { now += 100.0; link.tick (now); } };
+
+        link.setEnabled (true);
+        advance (1000);
+        check (rings == 0, u8 ("オンにしただけでは書かない（書き込み先が未定）"));
+        link.useSelectedTrack();
+        advance (200);
+        check (rings == 1 && link.getState() == StudioOneLink::State::done && link.getTargetName() == "Piano",
+               u8 ("「選択中のトラックへ」ですぐ書き、書き込み先が「Piano」に決まる: ") + link.getStatusText());
+        check (lastRequest["target"].toString().isEmpty() && lastRequest["clear"].size() == 1,
+               u8 ("1回目は「選択中のトラック」宛て、消すのは今回の範囲だけ"));
+
+        advance (1000);
+        check (rings == 1, u8 ("変わっていなければ送らない"));
+
+        source.push_back (chord (9, Third::min));
+        advance (200);
+        check (rings == 1, u8 ("変更直後はまだ送らない（0.3秒待つ）"));
+        advance (400);
+        check (rings == 2 && lastRequest["target"].toString() == "Piano" && lastRequest["clear"].size() == 2
+               && lastRequest["clear"][1][1] == juce::var (4.0),
+               u8("コードを足すと送り直す：宛先 Piano、消す範囲は今回(0〜6秒)と前回(0〜4秒)"));
+
+        // 保存→読み込みで、同じ内容を書き直さない
+        auto saved = link.saveState();
+        StudioOneLink reloaded;
+        reloaded.setMailbox (box);
+        reloaded.readSource = link.readSource;
+        int reloadedRings = 0;
+        reloaded.ringDoorbell = [&] { ++reloadedRings; return juce::String(); };
+        reloaded.loadState (saved);
+        for (int i = 0; i < 20; ++i) reloaded.tick (i * 100.0);
+        check (reloaded.isEnabled() && reloaded.getTargetName() == "Piano" && reloadedRings == 0,
+               u8 ("曲を開き直しても同じ内容なら書かない"));
+
+        // Studio One が返事をしないとき
+        studioOneAnswers = false;
+        source.push_back (chord (5));
+        advance (500 + 800 * 5);
+        check (rings == 2 + StudioOneLink::maxRings && link.getState() == StudioOneLink::State::failed,
+               u8 ("返事がなければ4回で諦めてエラー表示: ") + link.getStatusText());
+        advance (2000);
+        check (rings == 2 + StudioOneLink::maxRings, u8 ("失敗した内容は勝手に送り直さない"));
+        studioOneAnswers = true;
+        link.writeNow();
+        advance (200);
+        check (link.getState() == StudioOneLink::State::done, u8 ("「もう一度書く」で送り直せる"));
+
+        link.useSelectedTrack();
+        advance (100);
+        check (lastRequest["target"].toString().isEmpty() && lastRequest["clear"].size() == 1,
+               u8 ("「選択中のトラックへ」：宛先を空にし、前のトラックの範囲は消さない"));
+
+        // プラグイン本体の保存にも残る
+        ChordeleyProcessor a, b;
+        a.setLinkEnabled (true);
+        juce::MemoryBlock data;
+        a.getStateInformation (data);
+        b.setStateInformation (data.getData(), (int) data.getSize());
+        check (b.isLinkEnabled(), u8 ("「Studio One に反映」のオン・オフが曲ファイルに残る"));
+
+        box.deleteRecursively();
     }
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;

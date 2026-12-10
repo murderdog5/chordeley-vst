@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ChordModel.h"
+#include "StudioOneLink.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 
@@ -17,7 +18,7 @@ public:
     static constexpr int maxChords = 512;
 
     ChordeleyProcessor();
-    ~ChordeleyProcessor() override = default;
+    ~ChordeleyProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -67,6 +68,16 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
 
+    // ===== Studio One のピアノロールへ自動で書く（画面＝メッセージスレッドから使う） =====
+    void setLinkEnabled (bool enabled);
+    bool isLinkEnabled() const;
+    void linkUseSelectedTrack();
+    void linkWriteNow();
+    juce::String getLinkStatus() const;
+    chordeley::StudioOneLink::State getLinkState() const;
+    // DAWから一度でもテンポを受け取ったか（受け取る前は書き込まない）
+    bool hasHostTiming() const { return hostTimingReceived.load(); }
+
     static const juce::StringArray& lengthChoiceNames();
     static double lengthChoiceBars (int index);
 
@@ -93,6 +104,18 @@ private:
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<int> hostNumerator { 4 };
     std::atomic<int> hostDenominator { 4 };
+    std::atomic<bool> hostTimingReceived { false };
+
+    // Studio One への書き込み（0.1秒ごとに確認）
+    struct LinkTimer : juce::Timer
+    {
+        std::function<void()> callback;
+        void timerCallback() override { if (callback) callback(); }
+    };
+    mutable juce::CriticalSection linkLock;
+    chordeley::StudioOneLink link;
+    chordeley::LoopMidiDoorbell doorbell;
+    LinkTimer linkTimer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChordeleyProcessor)
 };
