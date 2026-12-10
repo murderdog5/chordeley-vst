@@ -3,6 +3,7 @@
 #include "ChordModel.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <array>
 #include <functional>
 #include <memory>
 
@@ -22,6 +23,7 @@ namespace chordeley
         int pitch = 60;
         double beat = 0.0;     // 範囲の頭からの拍（4分音符 = 1）
         double length = 4.0;   // 拍
+        int chord = -1;        // 何番目のコードの音か（0から）
     };
 
     struct LinkRequest
@@ -30,6 +32,7 @@ namespace chordeley
         double startBeat = 0.0, endBeat = 0.0;
         double velocity = 0.7;   // 0〜1
         double secondsPerBeat = 0.5;
+        double chordBeats = 0.0;   // 1コードの長さ（拍）。リズム入力では 0
         std::vector<LinkNote> notes;
         juce::String selfTrack;   // Chordeley 自身のトラック名（ここへは書かない）
 
@@ -37,7 +40,7 @@ namespace chordeley
         bool rhythm = false;
         int rhythmPitch = 12;
         double rhythmStartBeat = 0.0;
-        std::vector<std::vector<int>> chordPitches;   // コードごとの音。空なら休符
+        std::vector<std::vector<int>> chordPitches;   // コードごとの音。空なら休符（通常の書き込みでも、比べるために持つ）
         std::vector<std::pair<double, double>> rhythmMap;   // 再生で覚えたリズム音の位置（読めないときに使う）
     };
 
@@ -60,10 +63,27 @@ namespace chordeley
     // 例：120BPM・4/4・1コード1小節・開始1小節目・[C, G] → 0〜4秒、C を 0拍目から4拍、G を 4拍目から4拍
     LinkRequest buildLinkRequest (const std::vector<Chord>& chords, const LinkTiming& timing);
 
+    // 変えたコードの場所だけ書き直すときの情報
+    // 例：C → G → Am → F の F を Dm にした → changed = {3}、slots = {{3, 6秒, 8秒}}（120BPM・1コード1小節）
+    struct LinkPartial
+    {
+        std::vector<int> changed;                               // 書き直すコードの番号（0から）
+        std::vector<std::array<double, 3>> slots;               // 通常：{番号, 開始秒, 終了秒}
+        std::vector<std::pair<double, double>> writtenRhythm;   // リズム入力：前回使ったリズム音の位置（拍）
+        int span = 0;                                           // リズム入力：前回と今回の、コード数の多い方
+    };
+
+    // 前回書いた音と今回の音を比べて、違うコードの番号を返す（片方にしかない番号も含む）
+    // 例：前回 [C, G, Am, F]、今回 [C, G, Am, Dm] → {3}。今回 [C, G] → {2, 3}
+    std::vector<int> changedChords (const std::vector<std::vector<int>>& before,
+                                    const std::vector<std::vector<int>>& after);
+
     // request.json の1行JSON（Studio One 側は1行しか読めない）
+    // partial があれば、Studio One 側は変えたコードの場所だけ書き直す（clear は全部書き直すときに使う）
     juce::String linkRequestToJson (const LinkRequest& request, const juce::String& id,
                                     const juce::String& target,
-                                    const std::vector<std::pair<double, double>>& clearRanges);
+                                    const std::vector<std::pair<double, double>>& clearRanges,
+                                    const LinkPartial* partial = nullptr);
 
     class StudioOneLink
     {
@@ -108,12 +128,15 @@ namespace chordeley
         static constexpr int maxRings = 4;
 
     private:
-        void send (const LinkRequest& request, const juce::String& signature, double nowMs);
+        // allowPartial：変えたコードの場所だけ書き直してよい（「もう一度書く」などでは全部書く）
+        void send (const LinkRequest& request, const juce::String& signature, double nowMs, bool allowPartial);
         void checkResult (double nowMs);
         void setStatus (State newState, const juce::String& text);
         // 「書き直すかどうか」を決める内容。再生で覚えたリズム音の位置は、Studio One が C-1 を読めず
         // その位置で書いたときだけ含める（読めるときは再生のたびに少しずれて、同じ内容を書き直してしまうため）
         juce::String signatureOf (const LinkRequest& request, const juce::String& target) const;
+        // 音の高さ以外（位置・テンポ・長さ・強さ・書き込み先）。これが前回と同じときだけ、場所ごとに書き直せる
+        juce::String layoutOf (const LinkRequest& request, const juce::String& target) const;
 
         juce::File mailbox;
         bool enabled = false;
@@ -124,6 +147,12 @@ namespace chordeley
         bool learnedMapInUse = false;        // 前回、再生で覚えた位置で書いた
         double prevStart = 0.0, prevEnd = 0.0;
         bool forceSend = false;
+
+        // 最後に書けた音（コードごと）と、そのときの配置。場所ごとに書き直すときに比べる
+        bool hasWrittenChords = false;
+        std::vector<std::vector<int>> writtenChords;
+        juce::String writtenLayout;
+        std::vector<std::pair<double, double>> writtenRhythm;   // リズム入力で使ったリズム音の位置（拍）
 
         juce::String pendingSignature;
         double pendingSince = 0.0;

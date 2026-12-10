@@ -415,6 +415,98 @@ int main (int argc, char** argv)
             check (rr == 4, u8 ("覚えた位置で書いていたときは、位置が変われば書き直す: ") + juce::String (rr));
         }
 
+        // 変えたコードの場所だけ書き直す
+        {
+            const std::vector<std::vector<int>> before { { 48, 52, 55 }, { 43, 50, 59 }, { 45, 48, 52 }, { 41, 45, 48 } };
+            auto after = before;
+            after[3] = { 38, 41, 45 };
+            check (changedChords (before, after) == std::vector<int> { 3 }, u8 ("4番目だけ違う → {3}"));
+            check (changedChords (before, { before[0], before[1] }) == std::vector<int> { 2, 3 }, u8 ("後ろ2つを消した → {2, 3}"));
+            check (changedChords (before, before).empty(), u8 ("同じなら空"));
+
+            StudioOneLink pl;
+            pl.setMailbox (box);
+            std::vector<Chord> pc { chord (0), chord (7), chord (9, Third::min), chord (5) };
+            LinkTiming pt;   // 120BPM・1コード1小節（2秒）
+            pl.readSource = [&] (std::vector<Chord>& c, LinkTiming& tm) { c = pc; tm = pt; return true; };
+            juce::var req, res;
+            juce::String extra;
+            pl.ringDoorbell = [&]
+            {
+                req = juce::JSON::parse (box.getChildFile ("request.json").loadFileAsString());
+                box.getChildFile ("result.json").replaceWithText ("{\"id\":\"" + req["id"].toString()
+                    + "\",\"ok\":true,\"track\":\"Piano\",\"added\":3,\"message\":\"\"" + extra + "}\n");
+                return juce::String();
+            };
+            double t = 0.0;
+            auto run = [&] (double ms) { for (double e = 0; e < ms; e += 100.0) { t += 100.0; pl.tick (t); } };
+            pl.setEnabled (true);
+            pl.useSelectedTrack();
+            run (200);
+            check (req["changed"].isVoid() && req["notes"][9]["chord"] == juce::var (3),
+                   u8 ("1回目は全部書く（ノートには何番目のコードかが付く）"));
+
+            pc[3] = chord (2, Third::min);   // F → Dm
+            extra = ",\"partial\":[3]";
+            run (600);
+            check (req["changed"].size() == 1 && req["changed"][0] == juce::var (3) && req["slots"].size() == 1
+                   && req["slots"][0][1] == juce::var (6.0) && req["slots"][0][2] == juce::var (8.0)
+                   && req["clear"].size() == 2,
+                   u8 ("F → Dm：4番目（6〜8秒）だけ書き直す依頼。全部書くときの消す範囲も一緒に送る: ") + juce::JSON::toString (req["slots"], true));
+            check (pl.getStatusText().contains (juce::String::fromUTF8 ("4 番目のコードだけ")),
+                   u8 ("画面に「4 番目のコードだけ」と出る: ") + pl.getStatusText());
+
+            extra = {};
+            pc.pop_back();   // 最後のコードを消す
+            run (600);
+            check (req["changed"].size() == 1 && req["changed"][0] == juce::var (3) && req["slots"][0][1] == juce::var (6.0),
+                   u8 ("最後のコードを消すと、その場所（6〜8秒）だけ消す依頼"));
+
+            pt.bpm = 100.0;   // テンポが変わると全部の位置が変わる
+            run (600);
+            check (req["changed"].isVoid(), u8 ("テンポを変えたら全部書き直す"));
+
+            pc[0] = chord (2);
+            pc[1] = chord (9);
+            pc[2] = chord (4);
+            run (600);
+            check (req["changed"].isVoid(), u8 ("全部のコードが変わったら、場所ごとではなく全部書く"));
+
+            pc[1] = chord (7);
+            pl.writeNow();
+            run (200);
+            check (req["changed"].isVoid(), u8 ("「もう一度書く」は全部書き直す"));
+
+            // 曲を開き直しても、前回書いた音を覚えている
+            StudioOneLink pl2;
+            pl2.setMailbox (box);
+            pl2.readSource = pl.readSource;
+            pl2.ringDoorbell = pl.ringDoorbell;
+            pl2.loadState (pl.saveState());
+            pc[2] = chord (5);
+            for (int i = 0; i < 10; ++i) pl2.tick (i * 100.0);
+            check (req["changed"].size() == 1 && req["changed"][0] == juce::var (2),
+                   u8 ("曲を開き直した後も、変えた3番目だけ書き直す"));
+
+            // リズム入力：前回のリズム音の位置と、多い方のコード数を送る
+            StudioOneLink rl2;
+            rl2.setMailbox (box);
+            LinkTiming rt2; rt2.rhythm = true;
+            std::vector<Chord> rc2 { chord (0), chord (7), chord (5) };
+            rl2.readSource = [&] (std::vector<Chord>& c, LinkTiming& tm) { c = rc2; tm = rt2; return true; };
+            rl2.ringDoorbell = pl.ringDoorbell;
+            extra = ",\"range\":[0,3],\"rhythmSource\":\"song\",\"rhythm\":[[0,2],[2,4],[4,6]]";
+            double t2 = 0.0;
+            rl2.setEnabled (true);
+            rl2.useSelectedTrack();
+            for (int i = 0; i < 2; ++i) rl2.tick (t2 += 100.0);
+            rc2[1] = chord (2, Third::min);
+            for (int i = 0; i < 6; ++i) rl2.tick (t2 += 100.0);
+            check (req["changed"].size() == 1 && req["changed"][0] == juce::var (1) && req["span"] == juce::var (3)
+                   && req["writtenRhythm"].size() == 3 && req["writtenRhythm"][1][0] == juce::var (2.0) && req["slots"].isVoid(),
+                   u8 ("リズム入力：2番目だけ。前回のリズム音の位置（Studio One が確かめる）を付ける"));
+        }
+
         box.deleteRecursively();
     }
 

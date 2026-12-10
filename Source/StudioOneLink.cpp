@@ -37,12 +37,32 @@ namespace chordeley
             return r;
         }
 
+        r.chordBeats = chordBeats;
         const auto voiced = voiceProgression (std::vector<Chord> (chords.begin(), chords.begin() + count), t.voicing);
         for (int i = 0; i < count; ++i)
+        {
+            r.chordPitches.push_back (voiced[(size_t) i]);
             for (auto pitch : voiced[(size_t) i])
-                r.notes.push_back ({ pitch, i * chordBeats, chordBeats });
+                r.notes.push_back ({ pitch, i * chordBeats, chordBeats, i });
+        }
 
         return r;
+    }
+
+    std::vector<int> changedChords (const std::vector<std::vector<int>>& before,
+                                    const std::vector<std::vector<int>>& after)
+    {
+        std::vector<int> out;
+        const auto n = juce::jmax (before.size(), after.size());
+        static const std::vector<int> none;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto& a = i < before.size() ? before[i] : none;
+            const auto& b = i < after.size() ? after[i] : none;
+            if (a != b)
+                out.push_back ((int) i);
+        }
+        return out;
     }
 
     static juce::var number (double v)
@@ -51,8 +71,54 @@ namespace chordeley
         return juce::var (std::round (v * 1.0e6) / 1.0e6);
     }
 
+    static juce::var pairsToVar (const std::vector<std::pair<double, double>>& pairs)
+    {
+        juce::Array<juce::var> out;
+        for (auto& m : pairs)
+            out.add (juce::Array<juce::var> { number (m.first), number (m.second) });
+        return out;
+    }
+
+    static std::vector<std::pair<double, double>> pairsFromVar (const juce::var& v)
+    {
+        std::vector<std::pair<double, double>> out;
+        if (auto* list = v.getArray())
+            for (auto& m : *list)
+                if (m.isArray() && m.size() == 2)
+                    out.push_back ({ (double) m[0], (double) m[1] });
+        return out;
+    }
+
+    static juce::var chordsToVar (const std::vector<std::vector<int>>& chords)
+    {
+        juce::Array<juce::var> out;
+        for (auto& c : chords)
+        {
+            juce::Array<juce::var> pitches;
+            for (auto n : c) pitches.add (n);
+            out.add (pitches);
+        }
+        return out;
+    }
+
+    static std::vector<std::vector<int>> chordsFromVar (const juce::var& v)
+    {
+        std::vector<std::vector<int>> out;
+        if (auto* list = v.getArray())
+            for (auto& c : *list)
+            {
+                std::vector<int> pitches;
+                if (auto* ps = c.getArray())
+                    for (auto& n : *ps)
+                        pitches.push_back ((int) n);
+                out.push_back (pitches);
+            }
+        return out;
+    }
+
     juce::String linkRequestToJson (const LinkRequest& r, const juce::String& id, const juce::String& target,
-                                    const std::vector<std::pair<double, double>>& clearRanges)
+                                    const std::vector<std::pair<double, double>>& clearRanges,
+                                    const LinkPartial* partial)
     {
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("id", id);
@@ -72,18 +138,8 @@ namespace chordeley
             rh->setProperty ("pitch", r.rhythmPitch);
             rh->setProperty ("startBeat", number (r.rhythmStartBeat));
             obj->setProperty ("rhythm", juce::var (rh));
-            juce::Array<juce::var> chords;
-            for (auto& c : r.chordPitches)
-            {
-                juce::Array<juce::var> pitches;
-                for (auto n : c) pitches.add (n);
-                chords.add (pitches);
-            }
-            obj->setProperty ("chords", chords);
-            juce::Array<juce::var> map;
-            for (auto& m : r.rhythmMap)
-                map.add (juce::Array<juce::var> { number (m.first), number (m.second) });
-            obj->setProperty ("rhythmMap", map);
+            obj->setProperty ("chords", chordsToVar (r.chordPitches));
+            obj->setProperty ("rhythmMap", pairsToVar (r.rhythmMap));
         }
 
         juce::Array<juce::var> clear;
@@ -99,9 +155,29 @@ namespace chordeley
             note->setProperty ("pitch", n.pitch);
             note->setProperty ("beat", number (n.beat));
             note->setProperty ("length", number (n.length));
+            note->setProperty ("chord", n.chord);
             notes.add (juce::var (note));
         }
         obj->setProperty ("notes", notes);
+
+        if (partial != nullptr)
+        {
+            juce::Array<juce::var> changed;
+            for (auto i : partial->changed) changed.add (i);
+            obj->setProperty ("changed", changed);
+            if (r.rhythm)
+            {
+                obj->setProperty ("writtenRhythm", pairsToVar (partial->writtenRhythm));
+                obj->setProperty ("span", partial->span);
+            }
+            else
+            {
+                juce::Array<juce::var> slots;
+                for (auto& slot : partial->slots)
+                    slots.add (juce::Array<juce::var> { (int) slot[0], number (slot[1]), number (slot[2]) });
+                obj->setProperty ("slots", slots);
+            }
+        }
 
         return juce::JSON::toString (juce::var (obj), true);
     }
@@ -163,6 +239,16 @@ namespace chordeley
         return linkRequestToJson (withoutMap, {}, targetName, {});
     }
 
+    juce::String StudioOneLink::layoutOf (const LinkRequest& r, const juce::String& targetName) const
+    {
+        auto bare = r;
+        bare.notes.clear();
+        bare.chordPitches.clear();
+        bare.endSeconds = bare.startSeconds;   // コードの数が変わっても、場所ごとに書き直せる
+        bare.endBeat = bare.startBeat;
+        return signatureOf (bare, targetName) + "|" + juce::String (r.chordBeats, 6);
+    }
+
     void StudioOneLink::tick (double nowMs)
     {
         if (! enabled || ! readSource)
@@ -185,7 +271,7 @@ namespace chordeley
         if (forceSend)
         {
             forceSend = false;
-            send (request, signature, nowMs);
+            send (request, signature, nowMs, false);
             return;
         }
 
@@ -204,10 +290,10 @@ namespace chordeley
         }
 
         if (nowMs - pendingSince >= settleMs)
-            send (request, signature, nowMs);
+            send (request, signature, nowMs, true);
     }
 
-    void StudioOneLink::send (const LinkRequest& request, const juce::String& signature, double nowMs)
+    void StudioOneLink::send (const LinkRequest& request, const juce::String& signature, double nowMs, bool allowPartial)
     {
         pendingSignature = {};
 
@@ -224,8 +310,32 @@ namespace chordeley
         if (hasPrevRange && target.isNotEmpty())
             clear.push_back ({ prevStart, prevEnd });
 
+        // 位置・テンポなどが前回と同じなら、変わったコードの場所だけ書き直す（手で直した他のコードは残る）
+        LinkPartial partial;
+        bool usePartial = false;
+        if (allowPartial && hasWrittenChords && target.isNotEmpty() && layoutOf (request, target) == writtenLayout)
+        {
+            partial.changed = changedChords (writtenChords, request.chordPitches);
+            const int span = (int) juce::jmax (writtenChords.size(), request.chordPitches.size());
+            usePartial = ! partial.changed.empty() && (int) partial.changed.size() < span;
+            if (usePartial && request.rhythm)
+            {
+                partial.writtenRhythm = writtenRhythm;
+                partial.span = span;
+            }
+            else if (usePartial)
+            {
+                for (auto i : partial.changed)
+                {
+                    const double from = request.startBeat + i * request.chordBeats;
+                    partial.slots.push_back ({ (double) i, from * request.secondsPerBeat,
+                                               (from + request.chordBeats) * request.secondsPerBeat });
+                }
+            }
+        }
+
         const auto id = juce::String (juce::Time::currentTimeMillis()) + "-" + juce::String (++counter);
-        const auto json = linkRequestToJson (request, id, target, clear);
+        const auto json = linkRequestToJson (request, id, target, clear, usePartial ? &partial : nullptr);
 
         if (! mailbox.getChildFile ("request.json").replaceWithText (json + "\n", false, false, "\n"))
         {
@@ -291,17 +401,31 @@ namespace chordeley
             else if (range.isVoid() == false)
                 hasPrevRange = false;
 
-            if (auto* map = parsed.getProperty ("rhythm", {}).getArray(); map != nullptr && onRhythmMap)
-            {
-                std::vector<std::pair<double, double>> beats;
-                for (auto& v : *map)
-                    beats.push_back ({ (double) v[0], (double) v[1] });
-                onRhythmMap (beats);
-            }
+            const auto readRhythm = pairsFromVar (parsed.getProperty ("rhythm", {}));
+            if (parsed.getProperty ("rhythm", {}).isArray() && onRhythmMap)
+                onRhythmMap (readRhythm);
+
+            // 次に場所ごとに書き直すときのために、書けた音と配置を覚える
+            hasWrittenChords = true;
+            writtenChords = waitingRequest.chordPitches;
+            writtenLayout = layoutOf (waitingRequest, target);
+            writtenRhythm = ! waitingRequest.rhythm ? std::vector<std::pair<double, double>>()
+                          : parsed.getProperty ("rhythm", {}).isArray() ? readRhythm
+                          : waitingRequest.rhythmMap;
 
             const int added = (int) parsed.getProperty ("added", 0);
+            juce::String how;
+            if (auto* done = parsed.getProperty ("partial", {}).getArray(); done != nullptr && done->size() > 0)
+            {
+                juce::StringArray numbers;
+                for (auto& i : *done)
+                    numbers.add (juce::String ((int) i + 1));
+                how = numbers.joinIntoString (juce::String::fromUTF8 ("・")) + juce::String::fromUTF8 (" 番目のコードだけ・");
+            }
+            else if (const auto reason = parsed.getProperty ("fullReason", {}).toString(); reason.isNotEmpty())
+                how = reason + juce::String::fromUTF8 ("・");
             auto text = juce::String::fromUTF8 ("「") + target + juce::String::fromUTF8 ("」に反映しました（")
-                        + juce::String (added) + juce::String::fromUTF8 (" 音）");
+                        + how + juce::String (added) + juce::String::fromUTF8 (" 音）");
             if (message.isNotEmpty())
                 text << " / " << message;
             // 書けたが注意がある（例：古いパートを消せなかった）ときは赤で見せる
@@ -342,6 +466,12 @@ namespace chordeley
         tree.setProperty ("learnedMap", learnedMapInUse, nullptr);
         tree.setProperty ("prevStart", prevStart, nullptr);
         tree.setProperty ("prevEnd", prevEnd, nullptr);
+        if (hasWrittenChords)
+        {
+            tree.setProperty ("writtenChords", juce::JSON::toString (chordsToVar (writtenChords), true), nullptr);
+            tree.setProperty ("writtenLayout", writtenLayout, nullptr);
+            tree.setProperty ("writtenRhythm", juce::JSON::toString (pairsToVar (writtenRhythm), true), nullptr);
+        }
         return tree;
     }
 
@@ -359,6 +489,10 @@ namespace chordeley
         learnedMapInUse = (bool) tree.getProperty ("learnedMap", false);
         prevStart = (double) tree.getProperty ("prevStart", 0.0);
         prevEnd = (double) tree.getProperty ("prevEnd", 0.0);
+        hasWrittenChords = tree.hasProperty ("writtenChords");
+        writtenChords = chordsFromVar (juce::JSON::parse (tree.getProperty ("writtenChords").toString()));
+        writtenLayout = tree.getProperty ("writtenLayout").toString();
+        writtenRhythm = pairsFromVar (juce::JSON::parse (tree.getProperty ("writtenRhythm").toString()));
         enabled = ! (bool) tree.getProperty ("enabled", false);   // 次の行で状態表示ごと切り替える
         setEnabled ((bool) tree.getProperty ("enabled", false));
     }

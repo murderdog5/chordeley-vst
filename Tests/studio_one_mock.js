@@ -286,4 +286,85 @@ ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消す�
      "リズム入力でもパートはそのまま、ノートだけ入れ替わる: " + placed);
 }
 
+// ===== 変えたコードの場所だけ書き直す（手で直したボイシングは残る） =====
+// 例：C → G → Am → F（1コード1小節 = 2秒）を書き、G と Am を手で直した後、F を Dm に変える
+{
+  const s10 = makeSong();
+  const pianoT = s10.tracks[1];
+  const Am = [57, 60, 64], F = [53, 57, 60], Dm = [50, 53, 57];
+  const withIndex = (chords, beats) => chords.flatMap((c, i) => c.map(p => ({ pitch: p, beat: i * beats, length: beats, chord: i })));
+  const show = (part) => liveNotes(part).map(n => n.pitch + "@" + n.startTime.time).sort().join(" ");
+  runTask(s10, { id: "w1", target: "Piano", startSeconds: 0, endSeconds: 8, clear: [[0, 8]], velocity: 0.5, notes: withIndex([C, G, Am, F], 4) });
+  const part = live(pianoT)[0];
+  liveNotes(part).find(n => n.pitch === 59).pitch = 71;   // G の B を1オクターブ上へ（手で直した）
+  liveNotes(part).find(n => n.pitch === 64).pitch = 76;   // Am の E を1オクターブ上へ
+  part.notes.push({ pitch: 79, startTime: { time: 10 }, length: 1 });   // Am の途中に1音足した
+
+  let r10 = runTask(s10, { id: "w2", target: "Piano", startSeconds: 0, endSeconds: 8, clear: [[0, 8], [0, 8]], velocity: 0.5,
+                           notes: withIndex([C, G, Am, Dm], 4), changed: [3], slots: [[3, 6, 8]] });
+  ok(r10.ok && JSON.stringify(r10.partial) === "[3]" && r10.reusedPart === true && r10.added === 3 && r10.deletedNotes === 3
+     && JSON.stringify(r10.range) === "[0,8]" && live(pianoT).length === 1 && live(pianoT)[0] === part,
+     "F → Dm：4番目の場所だけ書き直す（パートは同じ物）: " + JSON.stringify(r10));
+  ok(show(part) === "48@0 50@12 52@0 53@12 55@0 55@4 57@12 57@8 60@8 62@4 71@4 76@8 79@10",
+     "手で直した G（B → 1オクターブ上）と Am（E → 上・足した音）は残り、F だけ Dm に: " + show(part));
+
+  // 最後のコードを消した：4番目の場所のノートだけ消える。全体の範囲は 0〜6秒に
+  r10 = runTask(s10, { id: "w3", target: "Piano", startSeconds: 0, endSeconds: 6, clear: [[0, 6], [0, 8]], velocity: 0.5,
+                       notes: withIndex([C, G, Am], 4), changed: [3], slots: [[3, 6, 8]] });
+  ok(r10.ok && r10.added === 0 && JSON.stringify(r10.range) === "[0,6]" && show(part) === "48@0 52@0 55@0 55@4 57@8 60@8 62@4 71@4 76@8 79@10",
+     "最後のコードを消すと、その場所のノートだけ消え、手で直した音は残る: " + show(part));
+
+  // 後ろにコードを足した：足した場所（6〜8秒）だけ書く。パートは 0〜8秒 のまま残っているので、その中に入れる
+  r10 = runTask(s10, { id: "w4", target: "Piano", startSeconds: 0, endSeconds: 8, clear: [[0, 8], [0, 6]], velocity: 0.5,
+                       notes: withIndex([C, G, Am, F], 4), changed: [3], slots: [[3, 6, 8]] });
+  ok(r10.ok && r10.added === 3 && r10.reusedPart === true && live(pianoT).length === 1 && show(part) === "48@0 52@0 53@12 55@0 55@4 57@12 57@8 60@12 60@8 62@4 71@4 76@8 79@10",
+     "後ろに足したコードだけ書き、手で直した音は触らない: " + show(part));
+
+  // パートの外（8〜10秒）に5つ目を足した：その場所に新しいパートを作り、前のパートは触らない
+  r10 = runTask(s10, { id: "w4b", target: "Piano", startSeconds: 0, endSeconds: 10, clear: [[0, 10], [0, 8]], velocity: 0.5,
+                       notes: withIndex([C, G, Am, F, C], 4), changed: [4], slots: [[4, 8, 10]] });
+  ok(r10.ok && r10.added === 3 && live(pianoT).length === 2 && liveNotes(part).length === 13
+     && live(pianoT)[1].startTime.seconds === 8 && live(pianoT)[1].endTime.seconds === 10 && JSON.stringify(r10.range) === "[0,10]",
+     "パートの外に足したコードは、その場所（8〜10秒）に新しいパートで書く");
+
+  // 依頼に changed がなければ（「もう一度書く」）、これまで通り全部書き直す
+  r10 = runTask(s10, { id: "w5", target: "Piano", startSeconds: 0, endSeconds: 10, clear: [[0, 10], [0, 10]], velocity: 0.5, notes: withIndex([C, G, Am, F, C], 4) });
+  const all = live(pianoT).map(show).join(" ");
+  ok(r10.ok && r10.partial === undefined && r10.added === 15 && all.indexOf("71@4") < 0 && all.indexOf("79@10") < 0,
+     "「もう一度書く」は全部書き直す（手で直した音も戻る）: " + all);
+}
+
+// ===== リズム入力でも、変えたコードの場所だけ書き直す =====
+{
+  const s11 = makeSong();
+  const [chordeleyT, pianoT] = s11.tracks;
+  const Am = [57, 60, 64], F = [53, 57, 60], Dm = [50, 53, 57];
+  const rnote = (t, len) => ({ pitch: 12, startTime: { time: t }, endTime: { time: t + len } });
+  const marks = s11.mkPart(chordeleyT, 0, 4, [rnote(0, 2), rnote(2, 2), rnote(4, 1), rnote(6, 2)]);
+  const show = (part) => liveNotes(part).map(n => n.pitch + "@" + n.startTime.time).sort().join(" ");
+  const rreq = (id, chords, extra) => Object.assign({ id, target: "Piano", self: "", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5,
+      clear: [[0, 4]], rhythm: { track: "", pitch: 12, startBeat: 0 }, chords }, extra || {});
+  const r1 = runTask(s11, rreq("y1", [C, G, Am, F]));
+  const part = live(pianoT)[0];
+  liveNotes(part).find(n => n.pitch === 59).pitch = 71;   // G を手で直した
+
+  let r11 = runTask(s11, rreq("y2", [C, G, Am, Dm], { changed: [3], writtenRhythm: r1.rhythm, span: 4 }));
+  ok(r11.ok && JSON.stringify(r11.partial) === "[3]" && live(pianoT).length === 1 && show(part) === "48@0 50@6 52@0 53@6 55@0 55@2 57@4 57@6 60@4 62@2 64@4 71@2",
+     "リズム入力：F → Dm で4番目の場所だけ書き直し、手で直した G は残る: " + show(part));
+
+  // リズム音（C-1）を動かした後にコードを変えた：位置が変わっているので全部書き直す
+  marks.notes[3].startTime.time = 7; marks.notes[3].endTime.time = 8;
+  r11 = runTask(s11, rreq("y3", [C, G, Am, F], { changed: [3], writtenRhythm: r1.rhythm, span: 4 }));
+  ok(r11.ok && r11.partial === undefined && /リズム音が動いた/.test(r11.fullReason) && r11.added === 12 && show(part).indexOf("71@2") < 0,
+     "リズム音が動いていたら、全部書き直す: " + r11.fullReason);
+
+  // 重なったリズム音（[0,2] と [1,3]）：1番目を変えても、1拍目から始まる2番目の音は消さない
+  const s12 = makeSong();
+  const [ct, pt] = s12.tracks;
+  s12.mkPart(ct, 0, 2, [rnote(0, 2), rnote(1, 2)]);
+  const q1 = runTask(s12, rreq("z1", [C, G]));
+  runTask(s12, rreq("z2", [F, G], { changed: [0], writtenRhythm: q1.rhythm, span: 2 }));
+  ok(show(live(pt)[0]) === "53@0 55@1 57@0 59@1 60@0 62@1", "重なったリズム音でも、変えたコードの音だけ入れ替わる: " + show(live(pt)[0]));
+}
+
 console.log("ALL PASSED (" + passed + ")");

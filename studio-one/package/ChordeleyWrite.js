@@ -17,6 +17,13 @@
     "secondsPerBeat": 0.5
     → 書いた範囲 "range" と、読んだリズム音の位置 "rhythm"（拍）を result.json に返す
 
+  変えたコードの場所だけ書き直す（"changed" があるとき）：
+    "changed": [3]                             ← 書き直すコードの番号（0から）。他のコードの場所は触らない
+    "slots": [[3, 6, 8]]                       ← 通常：その番号の場所（秒）。ノートは "chord" の番号で選ぶ
+    "writtenRhythm": [[0,4],[4,8]], "span": 4  ← リズム入力：前回使ったリズム音の位置（拍）。今のリズム音と
+                                                  span 個目まで同じときだけ場所ごとに書く（違えば全部書き直す）
+    → 書き直した番号を "partial" に返す
+
   ノートの読み方：パートの createSequenceIterator()（createIterator() はノートを返さない）
   消し方：範囲にすっぽり入るパートはパートごと消す（removeEvent ですぐ消し、消えたか確かめる）。
         はみ出すパートは、範囲内で始まるノートだけ消す。
@@ -515,7 +522,7 @@ function cwWriteNotes(context, track, req) {
 		place = cwCoverPlace(track, req.startSeconds, req.endSeconds);
 		if (place) {
 			var own = ranges.slice();
-			own.push([req.startSeconds, req.endSeconds]);
+			if (!req.exactClear) own.push([req.startSeconds, req.endSeconds]);   // exactClear：消すのは clear の範囲だけ
 			reuse = cwClearPartNotes(track, place, own, cwRemovers(context, mp, mf), spb);
 			if (reuse.left !== 0 || !cwPartAt(track, place)) place = null;   // ノートを消せない：これまで通りパートごと作り直す
 		}
@@ -560,6 +567,50 @@ function cwWriteNotes(context, track, req) {
 	         reuseCheck: place ? "" : reuse.left === -1 ? "" : "中のノートを " + reuse.left + " 個消せなかったので作り直し" };
 }
 
+function cwSame(a, b) {
+	return Array.isArray(a) && Array.isArray(b) && Math.abs(a[0] - b[0]) < CW_EPS && Math.abs(a[1] - b[1]) < CW_EPS;
+}
+
+// 変えたコードの場所だけ書き直す準備。依頼に "changed" がなければ null、全部書き直すべきなら { full: 理由 }
+// 返す jobs の1つ = コード1つ分：その場所（clear）のノートを消して、そのコードの音を書く
+function cwPartialJobs(req, plan) {
+	if (!Array.isArray(req.changed) || !req.changed.length) return null;
+	var spb = typeof req.secondsPerBeat === "number" && req.secondsPerBeat > 0 ? req.secondsPerBeat : 0.5;
+	var jobs = [];
+	if (req.mode === "rhythm") {
+		// リズム音が前回と違えば、コードの位置そのものが変わっているので全部書き直す
+		var used = plan.rhythm || [], prev = Array.isArray(req.writtenRhythm) ? req.writtenRhythm : [];
+		var span = typeof req.span === "number" ? req.span : 0;
+		for (var k = 0; k < span; k++) {
+			if (!used[k] && !prev[k]) continue;
+			if (!cwSame(used[k], prev[k])) return { full: "リズム音が動いたので全部" };
+		}
+		var chords = Array.isArray(req.chords) ? req.chords : [];
+		for (var c = 0; c < req.changed.length; c++) {
+			var i = req.changed[c];
+			if (typeof i !== "number" || i < 0 || i >= used.length) continue;   // リズム音が足りず、書いていない番号
+			var s = used[i][0], e = used[i][1];
+			// 消すのは次のリズム音の頭まで（重なったリズム音で、次のコードの音を消さないように）
+			var ce = i + 1 < used.length ? Math.min(e, used[i + 1][0]) : e;
+			var pitches = Array.isArray(chords[i]) ? chords[i] : [];
+			jobs.push({ chord: i, clear: [[s * spb, ce * spb]], startSeconds: s * spb, endSeconds: e * spb,
+			            notes: pitches.map(function (p) { return { pitch: p, beat: 0, length: e - s }; }) });
+		}
+		return { jobs: jobs };
+	}
+	var slots = Array.isArray(req.slots) ? req.slots : [], all = Array.isArray(req.notes) ? req.notes : [];
+	for (var j = 0; j < slots.length; j++) {
+		var slot = slots[j];
+		if (!Array.isArray(slot) || slot.length !== 3 || !(slot[2] > slot[1])) continue;
+		var shift = (slot[1] - req.startSeconds) / spb;   // 範囲の頭から、この場所の頭までの拍
+		var notes = [];
+		for (var n = 0; n < all.length; n++)
+			if (all[n].chord === slot[0]) notes.push({ pitch: all[n].pitch, beat: all[n].beat - shift, length: all[n].length });
+		jobs.push({ chord: slot[0], clear: [[slot[1], slot[2]]], startSeconds: slot[1], endSeconds: slot[2], notes: notes });
+	}
+	return { jobs: jobs };
+}
+
 function cwRun(context) {
 	var req = cwRead("request.json");
 	if (!req || !req.id) return null;
@@ -576,10 +627,10 @@ function cwRun(context) {
 			return out;
 		}
 
-		var job = req;
+		var job = req, plan = null;
 		if (req.mode === "rhythm") {
 			rhythmTrackName = String((req.rhythm && req.rhythm.track) || "");
-			var plan = cwRhythmPlan(context, req, found.track);
+			plan = cwRhythmPlan(context, req, found.track);
 			if (plan.error) { out.message = plan.error; return out; }
 			var clear = Array.isArray(req.clear) ? req.clear.slice() : [];
 			if (plan.endSeconds > plan.startSeconds) clear.push([plan.startSeconds, plan.endSeconds]);
@@ -591,6 +642,39 @@ function cwRun(context) {
 			out.rhythmSource = rhythmTrackName === "再生で覚えた位置" ? "playback" : "song";
 			if (out.rhythmSource === "playback") out.rhythm = undefined;   // プラグイン側の位置をそのまま使う
 		}
+
+		var partial = cwPartialJobs(req, plan);
+		if (partial && partial.jobs) {
+			// 変えたコードの場所だけ。1つずつ、その場所のノートを消して書く
+			var sum = { added: 0, parts: 0, notes: 0, skipped: 0, used: "", warning: "", reused: true, done: [] };
+			for (var q = 0; q < partial.jobs.length; q++) {
+				var pj = partial.jobs[q];
+				var pr = cwWriteNotes(context, found.track, { clear: pj.clear, exactClear: true, notes: pj.notes,
+					startSeconds: pj.startSeconds, endSeconds: pj.endSeconds, velocity: req.velocity, secondsPerBeat: req.secondsPerBeat });
+				if (pr.error) { out.message = pr.error; return out; }
+				sum.added += pr.added;
+				sum.parts += pr.cleared.parts;
+				sum.notes += pr.cleared.notes;
+				sum.skipped += pr.cleared.skipped;
+				if (!sum.used) sum.used = pr.cleared.used;
+				if (!sum.warning && pr.cleared.warning) sum.warning = pr.cleared.warning;
+				if (pj.notes.length && !pr.reused) sum.reused = false;
+				sum.done.push(pj.chord);
+			}
+			// 全体の範囲は変わらず返す（プラグインは、次に全部書き直すときの消す範囲に使う）
+			var whole = plan ? [plan.startSeconds, plan.endSeconds] : [req.startSeconds, req.endSeconds];
+			out.ok = true;
+			out.added = sum.added;
+			out.range = whole[1] > whole[0] ? whole : null;
+			out.deletedParts = sum.parts;
+			out.deletedNotes = sum.notes;
+			out.removedWith = sum.used;
+			out.reusedPart = sum.reused;
+			out.partial = sum.done;
+			out.message = sum.warning ? sum.warning : sum.skipped ? "一部のパートの中身を消せませんでした（" + sum.skipped + " 個）" : "";
+			return out;
+		}
+		if (partial && partial.full) out.fullReason = partial.full;
 
 		var r = cwWriteNotes(context, found.track, job);
 		if (r.error) { out.message = r.error; return out; }
