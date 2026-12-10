@@ -38,6 +38,7 @@ target_sources(Chordeley PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/StudioOneLink.cpp
+    Source/Recommender.cpp
 )
 
 target_compile_definitions(Chordeley PUBLIC
@@ -71,6 +72,7 @@ if (CHORDELEY_BUILD_TESTS)
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
         Source/StudioOneLink.cpp
+        Source/Recommender.cpp
     )
     target_compile_definitions(ChordeleyTests PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Build_Standalone=0)

@@ -104,10 +104,29 @@ private:
     chordeley::ChordStrip strip;
     juce::TextButton addButton, insertButton, deleteButton;
 
-    // ボイシング（積み上げ / 高さをそろえる）
+    // ボイシング（積み上げ / 高さをそろえる）とベース音
     juce::Label voicingLabel;
     juce::ComboBox voicingBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voicingAttachment;
+    juce::ToggleButton bassToggle;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bassAttachment;
+
+    // おすすめ（Chordeley アプリの推薦エンジンに問い合わせる）
+    juce::Label recommendLabel, recommendInfo, adventureLabel, modelLabel;
+    std::vector<std::unique_ptr<juce::TextButton>> recommendButtons;
+    juce::TextButton rerollButton;
+    juce::Slider adventureSlider;
+    juce::ComboBox modelBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> adventureAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modelAttachment;
+    std::vector<chordeley::Recommendation> shownRecommendations;
+    int recommendRequestId = 0;
+    bool recommendReroll = false;
+    double recommendDueMs = -1.0;   // 冒険度やモデルを変えた少し後に問い合わせる（動かしている間は待つ）
+    void requestRecommendations (bool reroll);
+    void showRecommendations (int id, const chordeley::RecommendResult& result);
+    void showRecommendInfo (const juce::String& text, bool isError);
+    void applyRecommendation (int index);
 
     // Studio One へ自動で書く
     juce::ToggleButton linkToggle;

@@ -6,6 +6,7 @@
 #include "../Source/MidiExport.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/StudioOneLink.h"
+#include "../Source/Recommender.h"
 #include <iostream>
 
 using namespace chordeley;
@@ -65,6 +66,74 @@ namespace
         std::sort (out.begin(), out.end());
         return out;
     }
+
+    // 推薦の確認用：Chordeley アプリの代わりに、決まった返事を返す小さなサーバー
+    struct FakeApp : juce::Thread
+    {
+        juce::StreamingSocket listener;
+        std::string response;          // 返す内容（HTTP の返事まるごと）
+        juce::String lastRequest;      // 受け取った依頼（本文）
+        std::atomic<int> served { 0 };
+        int delayMs = 0;
+        juce::CriticalSection lock;
+
+        FakeApp() : juce::Thread ("fake app")
+        {
+            listener.createListener (0, "127.0.0.1");
+            startThread();
+        }
+        ~FakeApp() override { signalThreadShouldExit(); listener.close(); stopThread (3000); }
+        int port() const { return listener.getBoundPort(); }
+
+        static std::string ok (const std::string& body, bool chunked = false)
+        {
+            if (! chunked)
+                return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                       + std::to_string (body.size()) + "\r\n\r\n" + body;
+            // 2つに分けて送る（大きさは16進のバイト数）
+            const auto half = body.size() / 2;
+            auto hex = [] (size_t n) { return juce::String::toHexString ((int) n).toStdString(); };
+            return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                   + hex (half) + "\r\n" + body.substr (0, half) + "\r\n"
+                   + hex (body.size() - half) + "\r\n" + body.substr (half) + "\r\n0\r\n\r\n";
+        }
+
+        void run() override
+        {
+            while (! threadShouldExit())
+            {
+                if (listener.waitUntilReady (true, 50) <= 0)
+                    continue;
+                std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
+                if (client == nullptr)
+                    continue;
+                std::string got;
+                char buf[4096];
+                for (int guard = 0; guard < 200; ++guard)
+                {
+                    if (client->waitUntilReady (true, 50) <= 0) continue;
+                    const int n = client->read (buf, (int) sizeof buf, false);
+                    if (n <= 0) break;
+                    got.append (buf, (size_t) n);
+                    const auto split = got.find ("\r\n\r\n");
+                    if (split != std::string::npos)
+                    {
+                        const auto lenAt = got.find ("Content-Length: ");
+                        const size_t len = lenAt == std::string::npos ? 0 : (size_t) std::atoi (got.c_str() + lenAt + 16);
+                        if (got.size() >= split + 4 + len) break;
+                    }
+                }
+                {
+                    const juce::ScopedLock sl (lock);
+                    lastRequest = juce::String::fromUTF8 (got.data(), (int) got.size()).fromFirstOccurrenceOf ("\r\n\r\n", false, false);
+                }
+                if (delayMs > 0) juce::Thread::sleep (delayMs);
+                client->write (response.data(), (int) response.size());
+                client->close();
+                ++served;
+            }
+        }
+    };
 
     juce::String str (const std::vector<int>& v)
     {
@@ -555,6 +624,132 @@ int main (int argc, char** argv)
         ChordeleyProcessor restored;
         restored.setStateInformation (data.getData(), (int) data.getSize());
         check (restored.getVoicing() == Voicing::close, u8 ("ボイシングの設定が曲ファイルに残る"));
+    }
+
+    std::cout << "11. ベース音" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+        check (chordToNotes (chord (0), Voicing::stack, true) == std::vector<int> { 36, 48, 52, 55 }, u8 ("積み上げの C ＋ベース → C1 C2 E2 G2: ") + str (chordToNotes (chord (0), Voicing::stack, true)));
+        check (chordToNotes (chord (9, Third::min), Voicing::close, true) == std::vector<int> { 45, 48, 52, 57 }, u8 ("そろえる Am ＋ベース → A1 C2 E2 A2: ") + str (chordToNotes (chord (9, Third::min), Voicing::close, true)));
+        check (chordToNotes (Chord(), Voicing::stack, true).empty(), u8 ("空のセルはベース音も鳴らさない"));
+
+        ChordeleyProcessor p;
+        FakePlayHead head;
+        p.setPlayHead (&head);
+        p.setRateAndBufferSizeDetails (sr, block);
+        p.prepareToPlay (sr, block);
+        p.setProgression ({ chord (7) });
+        run (p, head, 0.0, 4, sr, block, bpm);
+        p.parameters.getParameter ("bassNote")->setValueNotifyingHost (1.0f);
+        auto ev = run (p, head, 1.0, 1, sr, block, bpm);
+        check (notesOnAt (ev, 0) == std::vector<int> { 43, 55, 59, 62 }, u8 ("オンにすると、鳴っている G が G1 ＋ G2 B2 D3 で鳴り直す: ") + str (notesOnAt (ev, 0)));
+        LinkTiming t; t.bass = p.getBassNote();
+        auto req = buildLinkRequest ({ chord (0) }, t);
+        check (req.notes.size() == 4 && req.notes[0].pitch == 36, u8 ("Studio One への書き込みにもベース音（C1）が入る"));
+        MidiExportSettings ms; ms.bass = true;
+        auto file = progressionToMidiFile ({ chord (0) }, ms);
+        int lowest = 127;
+        for (auto* e : *file.getTrack (1)) if (e->message.isNoteOn()) lowest = juce::jmin (lowest, e->message.getNoteNumber());
+        check (lowest == 36, u8 ("MIDIファイルにもベース音（C1 = 36）"));
+    }
+
+    std::cout << "12. おすすめ（Chordeley アプリの推薦エンジンに聞く）" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+
+        // アプリの形式に直す
+        Chord am9 = chord (9, Third::min, Seventh::min7); am9.toggleTension (t9);
+        auto v = chordToAppVar (am9);
+        check (v["root"].toString() == "A" && v["third"].toString() == "min" && v["fifth"].toString() == "perfect"
+               && v["seventh"].toString() == "min7" && v["tensions"].size() == 1 && v["tensions"][0].toString() == "9",
+               u8 ("Am7(9) → アプリの形式: ") + juce::JSON::toString (v, true));
+        check (chordToAppVar (Chord())["root"].toString().isEmpty(), u8 ("空のセルは root が空"));
+
+        // 依頼の本文
+        RecommendSettings rs; rs.modelId = "replacement_rerank_v0"; rs.adventure = 0.3; rs.topK = 3;
+        auto body = juce::JSON::parse (buildRecommendRequest ({ chord (0), Chord(), chord (5) }, 1, rs));
+        check (body["chords"].size() == 3 && (int) body["selected_index"] == 1 && (int) body["top_k"] == 3
+               && body["model_id"].toString() == "replacement_rerank_v0" && std::abs ((double) body["gamma"] - 0.3) < 1e-9,
+               u8 ("依頼：進行3つ・選択中は2つ目・上位3つ・モデル・冒険度30%"));
+        check (rerollEndRank (0.1) == 19 && rerollEndRank (1.0) == 100 && rerollEndRank (0.0) == 10,
+               u8 ("「別の候補」の順位の範囲はアプリと同じ（10%→19位、100%→100位）"));
+
+        // 返事を読む（部品があるものはコードにする。分数コードなど部品がないものは使えない印）
+        const std::string reply = R"({"recommendations":[
+            {"chord":"Am7","probability":0.42,"parts":{"root_pc":9,"root":"A","third":"min","fifth":"perfect","seventh":"min7","tensions":[]}},
+            {"chord":"Bdim7","probability":0.2,"parts":{"root_pc":11,"root":"B","third":"min","fifth":"dim","seventh":"none","tensions":["13"]}},
+            {"chord":"C/E","probability":0.1,"parts":null},
+            {"chord":"Fs7","probability":0.05,"original_rank":7,"parts":{"root_pc":6,"root":"Fs","third":"maj","fifth":"perfect","seventh":"min7","tensions":["b9"]}}
+        ],"model":{},"warnings":[]})";
+        auto parsed = parseRecommendResponse (juce::String::fromUTF8 (reply.data(), (int) reply.size()));
+        check (parsed.error.isEmpty() && parsed.items.size() == 4, u8 ("候補を4つ読む"));
+        check (parsed.items[0].usable && parsed.items[0].chord == chord (9, Third::min, Seventh::min7) && parsed.items[0].label == "Am7"
+               && parsed.items[0].rank == 1 && std::abs (parsed.items[0].probability - 0.42) < 1e-9, u8 ("1位 Am7（42%）"));
+        check (parsed.items[1].usable && parsed.items[1].label == "Bdim7", u8 ("dim7 も読める: ") + parsed.items[1].label);
+        check (! parsed.items[2].usable && parsed.items[2].label == "C/E", u8 ("分数コードは表示だけ（押せない）"));
+        check (parsed.items[3].usable && parsed.items[3].rank == 7 && parsed.items[3].chord.root == 6, u8 ("F#7(b9) は 7位: ") + parsed.items[3].label);
+        check (parseRecommendResponse ("<html>").error.isNotEmpty(), u8 ("読めない返事はエラー"));
+
+        // 実際に通信する（偽のアプリを立てる）
+        {
+            FakeApp app;
+            app.response = FakeApp::ok (reply);
+            auto r = httpPostJson ("127.0.0.1", app.port(), "/recommend", u8 ("{\"title\":\"サビ\"}"), 3000, nullptr);
+            check (r.error.isEmpty() && r.status == 200 && parseRecommendResponse (r.body).items.size() == 4,
+                   u8 ("偽のアプリと通信して候補4つを受け取る: ") + r.error);
+            {
+                const juce::ScopedLock sl (app.lock);
+                check (app.lastRequest == u8 ("{\"title\":\"サビ\"}"), u8 ("日本語を含む本文がそのまま届く: ") + app.lastRequest);
+            }
+
+            app.response = FakeApp::ok (reply, true);
+            r = httpPostJson ("127.0.0.1", app.port(), "/recommend", "{}", 3000, nullptr);
+            check (r.error.isEmpty() && parseRecommendResponse (r.body).items.size() == 4, u8 ("分割された返事（chunked）も読める"));
+
+            // 問い合わせ役（別の処理の流れ）：結果は onResult に届く
+            RecommendClient client;
+            client.port = app.port();
+            juce::CriticalSection got;
+            std::vector<std::pair<int, RecommendResult>> results;
+            client.post = [&] (std::function<void()> f) { const juce::ScopedLock sl (got); f(); };
+            client.onResult = [&] (int id, const RecommendResult& res) { results.push_back ({ id, res }); };
+            app.response = FakeApp::ok (reply);
+            app.delayMs = 300;
+            const int first = client.request ("{}");
+            juce::Thread::sleep (50);
+            const int second = client.request ("{}");   // 返事が来る前に選び直した
+            for (int i = 0; i < 100; ++i)
+            {
+                { const juce::ScopedLock sl (got); if (! results.empty()) break; }
+                juce::Thread::sleep (20);
+            }
+            juce::Thread::sleep (400);
+            {
+                const juce::ScopedLock sl (got);
+                check (results.size() == 1 && results[0].first == second && second > first && results[0].second.items.size() == 4,
+                       u8 ("選び直したら、古い依頼の結果は捨てて新しい結果だけ届く"));
+            }
+        }
+
+        // アプリが起動していない（誰も待っていない番号）
+        {
+            juce::StreamingSocket probe;
+            probe.createListener (0, "127.0.0.1");
+            const int unused = probe.getBoundPort();
+            probe.close();
+            auto r = httpPostJson ("127.0.0.1", unused, "/recommend", "{}", 1500, nullptr);
+            check (r.error.contains (u8 ("起動していません")), u8 ("アプリがないときの案内: ") + r.error);
+        }
+
+        // 設定が曲ファイルに残る
+        ChordeleyProcessor a, b;
+        a.parameters.getParameter ("recommendModel")->setValueNotifyingHost (a.parameters.getParameterRange ("recommendModel").convertTo0to1 (1));
+        a.parameters.getParameter ("adventure")->setValueNotifyingHost (0.5f);
+        juce::MemoryBlock data;
+        a.getStateInformation (data);
+        b.setStateInformation (data.getData(), (int) data.getSize());
+        check (b.getRecommendSettings().modelId == "replacement_rerank_v0" && std::abs (b.getRecommendSettings().adventure - 0.5) < 1e-6,
+               u8 ("モデルと冒険度が曲ファイルに残る"));
     }
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;

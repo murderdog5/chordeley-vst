@@ -238,6 +238,13 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     voicingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         processor.parameters, "voicing", voicingBox);
 
+    // ベース音：ルートを1オクターブ下（C1〜B1）に足して、いつも一番下に置く
+    bassToggle.setButtonText (jp ("ベース音"));
+    bassToggle.setTooltip (jp ("ルートを C1〜B1 に1つ足して、いつも一番下に置く（例：Am → A1 ＋ 和音）"));
+    addAndMakeVisible (bassToggle);
+    bassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.parameters, "bassNote", bassToggle);
+
     setupLabel (templateLabel, jp ("テンプレート"));
     templateBox.setTextWhenNothingSelected (jp ("選んで置き換え"));
     {
@@ -268,6 +275,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         s.denominator = processor.getHostDenominator();
         s.velocity = processor.getVelocity();
         s.voicing = processor.getVoicing();
+        s.bass = processor.getBassNote();
 
         // リズム入力：Studio One から読んだリズム音の位置で並べる
         if (processor.isRhythmMode())
@@ -313,6 +321,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         chords.insert (chords.begin() + at, blank);
         selectedIndex = at;
         pushToProcessor();
+        requestRecommendations (false);
     };
     addAndMakeVisible (addButton);
 
@@ -325,6 +334,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         chords.insert (chords.begin() + at, blank);
         selectedIndex = at;
         pushToProcessor();
+        requestRecommendations (false);
     };
     addAndMakeVisible (insertButton);
 
@@ -336,8 +346,60 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         chords.erase (chords.begin() + selectedIndex);
         selectedIndex = juce::jlimit (0, juce::jmax (0, (int) chords.size() - 1), selectedIndex);
         pushToProcessor();
+        requestRecommendations (false);
     };
     addAndMakeVisible (deleteButton);
+
+    // ----- おすすめ：Chordeley アプリの推薦エンジンに、選択中のコードの置き換え候補を聞く -----
+    setupLabel (recommendLabel, jp ("おすすめ"));
+    for (int i = 0; i < 3; ++i)
+    {
+        auto button = std::make_unique<juce::TextButton>();
+        button->onClick = [this, i] { applyRecommendation (i); };
+        addChildComponent (*button);
+        recommendButtons.push_back (std::move (button));
+    }
+    recommendInfo.setFont (juce::FontOptions (12.0f));
+    recommendInfo.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (recommendInfo);
+
+    rerollButton.setButtonText (jp ("別の候補"));
+    rerollButton.setTooltip (jp ("冒険度で決まる順位の中から3つを選び直す（冒険度 10% なら 1〜19位、100% なら 1〜100位）"));
+    rerollButton.onClick = [this] { requestRecommendations (true); };
+    addAndMakeVisible (rerollButton);
+
+    setupLabel (adventureLabel, jp ("冒険度"));
+    adventureSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    adventureSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 46, 22);
+    adventureSlider.setTooltip (jp ("大きいほど、珍しいコードも候補に出す（アプリの Adventure と同じ）"));
+    adventureSlider.setColour (juce::Slider::thumbColourId, colours::accent);
+    adventureSlider.setColour (juce::Slider::trackColourId, colours::accent.withAlpha (0.5f));
+    adventureSlider.setColour (juce::Slider::backgroundColourId, colours::border);
+    adventureSlider.setColour (juce::Slider::textBoxOutlineColourId, colours::border);
+    addAndMakeVisible (adventureSlider);
+    adventureAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        processor.parameters, "adventure", adventureSlider);
+    adventureSlider.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100.0)) + "%"; };
+    adventureSlider.valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue() / 100.0; };
+    adventureSlider.updateText();
+    adventureSlider.onValueChange = [this] { recommendDueMs = juce::Time::getMillisecondCounterHiRes() + 500.0; };
+
+    setupLabel (modelLabel, jp ("モデル"));
+    {
+        int id = 1;
+        for (auto& m : chordeley::recommendModels())
+            modelBox.addItem (m.name, id++);
+    }
+    modelBox.setTooltip (jp ("推薦に使うモデル（アプリの Model と同じ一覧）"));
+    addAndMakeVisible (modelBox);
+    modelAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.parameters, "recommendModel", modelBox);
+    modelBox.onChange = [this] { recommendDueMs = juce::Time::getMillisecondCounterHiRes() + 100.0; };
+
+    processor.getRecommender().onResult = [this] (int id, const chordeley::RecommendResult& result)
+    {
+        showRecommendations (id, result);
+    };
 
     // ----- 編集ボタン -----
     setupLabel (rootLabel, "Root");
@@ -399,17 +461,19 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     addAndMakeVisible (linkStatusLabel);
 
     setResizable (true, true);
-    setResizeLimits (760, 520, 2000, 980);
-    setSize (920, 552);
+    setResizeLimits (760, 560, 2000, 1000);
+    setSize (920, 596);
 
     reloadFromProcessor();
     updateRhythmControls();
+    requestRecommendations (false);
     startTimerHz (30);
 }
 
 ChordeleyEditor::~ChordeleyEditor()
 {
     stopTimer();
+    processor.getRecommender().onResult = nullptr;   // 閉じた画面には結果を渡さない
     setLookAndFeel (nullptr);
 }
 
@@ -442,6 +506,93 @@ void ChordeleyEditor::selectChord (int index)
     selectedIndex = index;
     strip.setChords (chords, selectedIndex, processor.getPlayingIndex());
     refreshControls();
+    requestRecommendations (false);
+}
+
+// 選択中のコードの置き換え候補を聞く。reroll = true なら、冒険度で決まる順位の中からランダムに3つ
+void ChordeleyEditor::requestRecommendations (bool reroll)
+{
+    recommendDueMs = -1.0;
+    if (chords.empty())
+    {
+        ++recommendRequestId;   // 届く途中の結果は捨てる
+        showRecommendInfo (jp ("コードを追加すると候補が出ます"), false);
+        return;
+    }
+
+    auto settings = processor.getRecommendSettings();
+    settings.topK = reroll ? chordeley::rerollEndRank (settings.adventure) : 3;
+    recommendReroll = reroll;
+    recommendRequestId = processor.getRecommender().request (
+        chordeley::buildRecommendRequest (chords, selectedIndex, settings));
+    showRecommendInfo (jp ("候補を探しています…"), false);
+}
+
+void ChordeleyEditor::showRecommendations (int id, const chordeley::RecommendResult& result)
+{
+    if (id != recommendRequestId)
+        return;   // 古い依頼の結果
+    if (result.error.isNotEmpty())
+    {
+        showRecommendInfo (result.error, true);
+        return;
+    }
+
+    auto items = result.items;
+    if (recommendReroll)   // アプリと同じ：1位〜(冒険度で決まる順位) を混ぜて先頭3つ
+    {
+        auto& random = juce::Random::getSystemRandom();
+        for (int i = (int) items.size() - 1; i > 0; --i)
+            std::swap (items[(size_t) i], items[(size_t) random.nextInt (i + 1)]);
+    }
+    if (items.size() > 3)
+        items.resize (3);
+    if (items.empty())
+    {
+        showRecommendInfo (jp ("候補なし"), false);
+        return;
+    }
+
+    shownRecommendations = items;
+    recommendInfo.setVisible (false);
+    rerollButton.setVisible (true);
+    rerollButton.setEnabled (true);
+    for (size_t i = 0; i < recommendButtons.size(); ++i)
+    {
+        auto& button = *recommendButtons[i];
+        if (i >= items.size())
+        {
+            button.setVisible (false);
+            continue;
+        }
+        const auto& r = items[i];
+        button.setButtonText (r.label);
+        button.setEnabled (r.usable);
+        button.setTooltip (juce::String (r.rank) + jp ("位・") + juce::String (r.probability * 100.0, 1) + "%"
+                           + (r.usable ? jp ("・クリックで置き換え") : jp ("・VST では使えない形のコード")));
+        button.setVisible (true);
+    }
+}
+
+void ChordeleyEditor::showRecommendInfo (const juce::String& text, bool isError)
+{
+    shownRecommendations.clear();
+    for (auto& b : recommendButtons)
+        b->setVisible (false);
+    recommendInfo.setColour (juce::Label::textColourId, isError ? colours::danger : colours::muted);
+    recommendInfo.setText (text, juce::dontSendNotification);
+    recommendInfo.setVisible (true);
+    rerollButton.setVisible (! isError);   // エラーのときは案内を広く見せる
+    rerollButton.setEnabled (! isError);
+}
+
+void ChordeleyEditor::applyRecommendation (int index)
+{
+    if (index < 0 || index >= (int) shownRecommendations.size() || ! shownRecommendations[(size_t) index].usable)
+        return;
+    const auto chord = shownRecommendations[(size_t) index].chord;
+    editSelected ([chord] (Chord& c) { c = chord; });
+    setStatus (chordLabel (chord) + jp (" に置き換えました"));
 }
 
 void ChordeleyEditor::editSelected (const std::function<void (Chord&)>& change)
@@ -518,6 +669,11 @@ void ChordeleyEditor::timerCallback()
 {
     if (processor.getStateVersion() != lastStateVersion)
         reloadFromProcessor();
+
+    // 冒険度・モデルを変えた後：動かし終わってから聞く
+    if (recommendDueMs > 0.0 && juce::Time::getMillisecondCounterHiRes() >= recommendDueMs
+        && ! adventureSlider.isMouseButtonDown())
+        requestRecommendations (false);
 
     strip.setPlayingIndex (processor.getPlayingIndex());
     updateRhythmControls();
@@ -599,8 +755,8 @@ void ChordeleyEditor::resized()
     strip.setSize (juce::jmax (strip.getPreferredWidth(), stripRow.getWidth()), ChordStrip::cellSize + 16);
 
     auto actionRow = area.removeFromTop (34);
-    // 狭い画面ではボタンを縮める（例：幅 920 → 130、最小の 760 → 約 105）
-    const int buttonWidth = juce::jlimit (90, 130, (actionRow.getWidth() - 160 - 16 - 16 - 76 - 6 - 130 - 12) / 3);
+    // 狭い画面ではボタンを縮める（例：幅 920 → 124、最小の 760 → 90）
+    const int buttonWidth = juce::jlimit (90, 130, (actionRow.getWidth() - 160 - 16 - 16 - 76 - 6 - 130 - 8 - 96 - 12) / 3);
     addButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
     actionRow.removeFromLeft (8);
     insertButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
@@ -610,8 +766,29 @@ void ChordeleyEditor::resized()
     voicingLabel.setBounds (actionRow.removeFromLeft (76));
     actionRow.removeFromLeft (6);
     voicingBox.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    actionRow.removeFromLeft (8);
+    bassToggle.setBounds (actionRow.removeFromLeft (96));
     actionRow.removeFromLeft (12);
     statusLabel.setBounds (actionRow);
+
+    // ----- おすすめ：[候補][候補][候補][別の候補] 冒険度 [——] モデル [▼] -----
+    area.removeFromTop (6);
+    {
+        auto row = area.removeFromTop (34);
+        recommendLabel.setBounds (row.removeFromLeft (70));
+        auto candidates = row.removeFromLeft (3 * 92);
+        recommendInfo.setBounds (candidates.withWidth (3 * 92 + 6 + 96));   // 長い案内は「別の候補」の場所まで使う
+        for (auto& b : recommendButtons)
+            b->setBounds (candidates.removeFromLeft (92).reduced (2, 2));
+        row.removeFromLeft (6);
+        rerollButton.setBounds (row.removeFromLeft (96).reduced (0, 2));
+        row.removeFromLeft (16);
+        adventureLabel.setBounds (row.removeFromLeft (50));
+        adventureSlider.setBounds (row.removeFromLeft (juce::jlimit (100, 170, row.getWidth() - 50 - 12 - 150)));
+        row.removeFromLeft (12);
+        modelLabel.setBounds (row.removeFromLeft (50));
+        modelBox.setBounds (row.removeFromLeft (juce::jmin (240, row.getWidth())).reduced (0, 2));
+    }
 
     area.removeFromTop (10);
 

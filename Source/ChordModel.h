@@ -51,7 +51,9 @@ namespace chordeley
     //  close：どの音も C2〜B2（MIDI 48〜59）の1オクターブに入れる（例：Am = C2 E2 A2、G = D2 G2 B2）
     enum class Voicing { stack = 0, close = 1 };
 
-    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing = Voicing::stack);
+    // bass = true：ルートの音を C1〜B1（MIDI 36〜47）に1つ足して、いつも一番下に置く
+    //  例：積み上げの C → C1 + C2 E2 G2、高さをそろえる Am → A1 + C2 E2 A2
+    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing = Voicing::stack, bool bass = false);
     juce::String chordLabel (const Chord& chord);  // 例：Am7, Cmaj7(9), Fsus4
 
     // 保存用（プラグインの状態として曲ファイルに残す）

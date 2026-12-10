@@ -2,6 +2,7 @@
 
 #include "ChordModel.h"
 #include "StudioOneLink.h"
+#include "Recommender.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 
@@ -75,6 +76,11 @@ public:
     int getStartBar() const;
     int getVelocity() const;
     chordeley::Voicing getVoicing() const;   // 積み上げ / 高さをそろえる
+    bool getBassNote() const;                // ルートを一番下に足すか
+
+    // 推薦（Chordeley アプリに問い合わせる）
+    chordeley::RecommendSettings getRecommendSettings() const;   // モデル・冒険度
+    chordeley::RecommendClient& getRecommender();                // 画面を初めて開いたときに作る（メッセージスレッドだけで使う）
 
     // 再生中のコード番号（0始まり）。再生していなければ -1
     int getPlayingIndex() const { return playingIndex.load(); }
@@ -119,6 +125,7 @@ private:
     std::vector<chordeley::Chord> audioProgression;
     int audioVersion = -1;
     chordeley::Voicing audioVoicing = chordeley::Voicing::stack;
+    bool audioBass = false;
     int currentIndex = -1;
     std::vector<int> soundingNotes;
 
@@ -164,6 +171,7 @@ private:
     };
     mutable juce::CriticalSection linkLock;
     chordeley::StudioOneLink link;
+    std::unique_ptr<chordeley::RecommendClient> recommender;
     chordeley::LoopMidiDoorbell doorbell;
     LinkTimer linkTimer;
 

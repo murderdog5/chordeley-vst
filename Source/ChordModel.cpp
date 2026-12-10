@@ -19,7 +19,7 @@ namespace chordeley
     // ルートからの距離（半音いくつ上か）
     static const int tensionIntervals[numTensions] = { 13, 14, 15, 17, 18, 20, 21 };
 
-    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing)
+    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing, bool bass)
     {
         std::vector<int> notes;
         if (chord.isBlank())
@@ -62,6 +62,9 @@ namespace chordeley
             if (n >= 0 && n <= 127 && std::find (notes.begin(), notes.end(), n) == notes.end())
                 notes.push_back (n);
         }
+
+        if (bass)   // ルートの1オクターブ下（和音はどちらのボイシングでも 48 以上なので、必ず一番下になる）
+            notes.push_back (rootBaseNote - 12 + chord.root);
 
         std::sort (notes.begin(), notes.end());
         return notes;
