@@ -16,9 +16,22 @@ function makeSong(mode = "real") {
   const mkTrack = (name) => ({ name, parts: [], createIterator() { return iter(this.parts.filter(p => !p.deleted)); } });
   const tracks = [mkTrack("Chordeley"), mkTrack("Piano"), mkTrack("Bass")];
   const time = (sec) => ({ seconds: sec, as(fmt) { return fmt === 2 ? this.seconds / 0.5 : this.seconds; } });
+  // 実際の Studio One と同じく、パートの createIterator() はノートを返さず、
+  // createSequenceIterator() が「曲の頭からの秒」付きのノートを返す
   const mkPart = (track, s, e, notes) => {
     const p = { startTime: time(s), endTime: time(e), notes: notes || [], track,
-                createIterator() { return iter(this.notes.filter(n => !n.deleted)); } };
+                createIterator() { return iter([]); },
+                createSequenceIterator() {
+                  const list = this.notes.filter(n => !n.deleted).map(n => {
+                    const st = n.startTime.time;
+                    const en = n.endTime && typeof n.endTime.time === "number" ? n.endTime.time : st + (n.length || 0);
+                    return { pitch: n.pitch, _orig: n,
+                             startTime: { seconds: s + st * 0.5, musical: s / 0.5 + st },
+                             endTime: { seconds: s + en * 0.5, musical: s / 0.5 + en } };
+                  });
+                  let i = 0;
+                  return { done: () => i >= list.length, next: () => list[i++] };
+                } };
     track.parts.push(p); return p;
   };
   const selected = { list: [tracks[1]] };
@@ -32,7 +45,7 @@ function makeSong(mode = "real") {
       newMediaTime: () => time(0),
       executeImmediately: false,
       deleteEvent: mode === "real" ? () => {} : undefined,   // トラック単位の編集では効かなかった
-      removeEvent: mode === "real" ? function (ev) { if (this.executeImmediately) ev.deleted = true; } : undefined,
+      removeEvent: mode === "real" ? function (ev) { if (this.executeImmediately) { ev.deleted = true; if (ev._orig) ev._orig.deleted = true; } } : undefined,
       root: { createFunctions(kind) {
         if (kind === "MusicPartFunctions") return { addMusicPart: (s, e, t) => mkPart(t, s.seconds, e.seconds) };
         if (kind === "MusicFunctions") return {
@@ -170,12 +183,28 @@ ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消す�
   ok(!rr.ok && /より後に C-1 のノートがありません/.test(rr.message), "開始位置より後に C-1 がなければエラー: " + rr.message);
 }
 
-// ===== パートの中のノートを読めないとき（実際の Studio One で起きた） =====
+// ===== 再生なしで読める：パートが2小節目から（曲の頭からの位置で読む） =====
+{
+  const s5 = makeSong();
+  const [chordeleyT, pianoT] = s5.tracks;
+  const rnote = (t, len) => ({ pitch: 12, startTime: { time: t }, endTime: { time: t + len } });
+  s5.mkPart(chordeleyT, 2, 4, [rnote(0, 0.5), rnote(1, 1), rnote(3.5, 0.5)]);   // 2小節目（4拍目〜8拍目）
+  const r5 = runTask(s5, { id: "q1", target: "Piano", self: "", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5, clear: [],
+                           rhythm: { track: "", pitch: 12, startBeat: 4 }, chords: [C, G, C] });
+  const part = live(pianoT)[0];
+  const placed = liveNotes(part).map(n => n.pitch + "@" + n.startTime.time).join(" ");
+  ok(r5.ok && r5.rhythmTrack === "Chordeley" && part.startTime.seconds === 2 && part.endTime.seconds === 4
+     && placed === "48@0 52@0 55@0 55@1 59@1 62@1 48@3.5 52@3.5 55@3.5" && r5.rhythm[0][0] === 4,
+     "再生なしで、2小節目の C-1 を読んで2小節目に書く: " + placed);
+}
+
+// ===== パートの中のノートを読めないとき =====
 {
   const s4 = makeSong();
   const [chordeleyT, pianoT] = s4.tracks;
   const hidden = s4.mkPart(chordeleyT, 0, 2, [{ pitch: 12, startTime: { time: 1 }, endTime: { time: 2 } }]);
   hidden.createIterator = undefined;   // 中身を読む方法がない
+  hidden.createSequenceIterator = undefined;
   const base = { target: "Piano", self: "", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5, clear: [],
                  rhythm: { track: "", pitch: 12, startBeat: 0 }, chords: [C, G, C] };
 

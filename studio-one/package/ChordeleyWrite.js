@@ -17,6 +17,7 @@
     "secondsPerBeat": 0.5
     → 書いた範囲 "range" と、読んだリズム音の位置 "rhythm"（拍）を result.json に返す
 
+  ノートの読み方：パートの createSequenceIterator()（createIterator() はノートを返さない）
   消し方：範囲にすっぽり入るパートはパートごと消す（removeEvent ですぐ消し、消えたか確かめる）。
         はみ出すパートは、範囲内で始まるノートだけ消す。
   部品の呼び方は studio-one-mcp（MIT ライセンス）を参考にした https://github.com/NeanderthalMan/studio-one-mcp
@@ -35,7 +36,7 @@ function cwKeys(obj) {
 
 function cwDiagnose(context, pitch) {
 	var info = { pitch: pitch, tracks: [] };
-	var probe = ["createIterator", "createNoteIterator", "getNotes", "getEvents", "getEventList", "notes", "events", "content", "getContent", "clip", "sequence", "getSequence", "noteList", "length", "count", "numEvents"];
+	var probe = ["createIterator", "createSequenceIterator", "createNoteIterator", "getNotes", "getEvents", "getEventList", "notes", "events", "content", "getContent", "clip", "sequence", "getSequence", "noteList", "length", "count", "numEvents"];
 	try {
 		var tracks = cwContextTracks(context);
 		for (var t = 0; t < tracks.length && t < 12; t++) {
@@ -48,6 +49,11 @@ function cwDiagnose(context, pitch) {
 				var items = null;
 				try { items = cwIterate(part); } catch (e2) { pi.iterateError = String(e2); }
 				pi.items = items === null ? "読めない" : items.length;
+				var seq = null;
+				try { seq = cwSeqIterate(part); } catch (e4) { pi.seqError = String(e4); }
+				pi.seqItems = seq === null ? "読めない" : seq.length;
+				if (seq && seq.length) pi.firstSeqItem = { keys: cwKeys(seq[0]), pitch: seq[0].pitch,
+					seconds: seq[0].startTime ? seq[0].startTime.seconds : undefined, musical: seq[0].startTime ? seq[0].startTime.musical : undefined };
 				if (items && items.length) {
 					var n0 = items[0];
 					pi.firstItem = { keys: cwKeys(n0), pitch: n0.pitch, startKeys: cwKeys(n0.startTime),
@@ -216,7 +222,7 @@ function cwRangeParts(track, ranges, inside) {
 }
 
 // 消す範囲にかかっているパートとノートを消す
-function cwClear(context, track, ranges, mp, mf) {
+function cwClear(context, track, ranges, mp, mf, spb) {
 	var result = { parts: 0, notes: 0, skipped: 0, left: 0, used: "", tried: [] };
 	if (!ranges.length) return result;
 	var removers = cwRemovers(context, mp, mf);
@@ -239,26 +245,18 @@ function cwClear(context, track, ranges, mp, mf) {
 	if (!result.parts) result.parts = before - cwRangeParts(track, ranges, true).length;
 	if (!/編集の後/.test(result.used)) result.left = cwRangeParts(track, ranges, true).length;
 
-	// 2. はみ出すパート：範囲内で始まるノートだけ消す
-	var beatRanges = [];
-	for (var r = 0; r < ranges.length; r++) {
-		var bs = cwBeats(context, ranges[r][0]), be = cwBeats(context, ranges[r][1]);
-		if (bs !== null && be !== null) beatRanges.push([bs, be]);
-	}
+	// 2. はみ出すパート：範囲内で始まるノートだけ消す（曲の頭からの秒で比べる）
 	var partial = cwRangeParts(track, ranges, false);
 	var noteRemover = null;
 	for (var q = 0; q < removers.length; q++) if (removers[q].label === result.used.replace(/（.*$/, "")) noteRemover = removers[q];
 	if (!noteRemover) noteRemover = removers[0];
 	for (var k = 0; k < partial.length; k++) {
-		var p = partial[k], notes = cwIterate(p), partBeat = cwBeats(context, cwSeconds(p.startTime));
-		if (notes === null || partBeat === null) { result.skipped++; continue; }
+		var notes = cwPartNotes(partial[k], spb);
+		if (notes === null) { result.skipped++; continue; }
 		for (var n = 0; n < notes.length; n++) {
-			var st = notes[n].startTime;
-			if (!st || typeof st.time !== "number") continue;
-			var abs = partBeat + st.time;
-			for (var b = 0; b < beatRanges.length; b++) {
-				if (abs >= beatRanges[b][0] - CW_EPS && abs < beatRanges[b][1] - CW_EPS) {
-					try { noteRemover.run(notes[n]); result.notes++; } catch (e2) {}
+			for (var b = 0; b < ranges.length; b++) {
+				if (notes[n].s >= ranges[b][0] - CW_EPS && notes[n].s < ranges[b][1] - CW_EPS) {
+					try { noteRemover.run(notes[n].ev); result.notes++; } catch (e2) {}
 					break;
 				}
 			}
@@ -288,22 +286,60 @@ function cwTrackByName(context, name, what) {
 	return { error: what + "「" + name + "」という名前のトラックが複数あります（名前を変えてください）" };
 }
 
-// トラックにあるリズム音を全部集める（曲の頭からの拍）。ノートを読めないトラックは null
-function cwRhythmMarks(context, track, pitch) {
+// パートの中のノートを、曲の頭からの秒で返す。読めなければ null
+// Studio One では、パートの createIterator() はノートを返さず、createSequenceIterator() が返す
+// （studio-one-mcp の notes() と同じ。ノートの startTime / endTime は曲の頭からの秒）
+function cwSeqIterate(part) {
+	if (!cwHas(part, "createSequenceIterator")) return null;
+	var out = [], it = part.createSequenceIterator();
+	for (var guard = 0; it && guard < 100000; guard++) {
+		if (!cwHas(it, "done") || it.done()) break;
+		var x = it.next();
+		if (!x) break;
+		out.push(x);
+	}
+	return out;
+}
+
+function cwPartNotes(part, spb) {
+	var partSec = cwSeconds(part.startTime);
+	var items = cwSeqIterate(part);
+	if (items === null || !items.length) {
+		var alt = cwIterate(part);
+		if (alt !== null && (items === null || alt.length)) items = alt;
+	}
+	if (items === null) return null;
+	var out = [];
+	for (var i = 0; i < items.length; i++) {
+		var x = items[i];
+		if (typeof x.pitch !== "number") continue;
+		var s = cwSeconds(x.startTime), e = cwSeconds(x.endTime);
+		if (s === null && x.startTime && typeof x.startTime.time === "number" && partSec !== null) {
+			// パートの頭からの拍しか分からないとき
+			s = partSec + x.startTime.time * spb;
+			e = x.endTime && typeof x.endTime.time === "number" ? partSec + x.endTime.time * spb
+				: typeof x.length === "number" ? s + x.length * spb : null;
+		}
+		if (s === null) continue;
+		if (partSec !== null && s < partSec - CW_EPS) {   // パートの頭からの秒だった
+			s += partSec;
+			if (e !== null) e += partSec;
+		}
+		out.push({ ev: x, pitch: x.pitch, s: s, e: e === null ? s : e });
+	}
+	return out;
+}
+
+// トラックにあるリズム音を全部集める（曲の頭からの拍）。トラックの中身を読めなければ null
+function cwRhythmMarks(context, track, pitch, spb) {
 	var marks = [], parts = cwIterate(track);
 	if (parts === null) return null;
 	for (var i = 0; i < parts.length; i++) {
-		var partBeat = cwBeats(context, cwSeconds(parts[i].startTime));
-		var notes = cwIterate(parts[i]);
-		if (partBeat === null || notes === null) continue;
-		for (var n = 0; n < notes.length; n++) {
-			var note = notes[n];
-			if (note.pitch !== pitch || !note.startTime || typeof note.startTime.time !== "number") continue;
-			var s = partBeat + note.startTime.time;
-			var e = note.endTime && typeof note.endTime.time === "number" ? partBeat + note.endTime.time
-				: typeof note.length === "number" ? s + note.length : s;
-			if (e > s) marks.push([s, e]);
-		}
+		var notes = cwPartNotes(parts[i], spb);
+		if (notes === null) continue;
+		for (var n = 0; n < notes.length; n++)
+			if (notes[n].pitch === pitch && notes[n].e > notes[n].s)
+				marks.push([Math.round(notes[n].s / spb * 1000) / 1000, Math.round(notes[n].e / spb * 1000) / 1000]);
 	}
 	return marks;
 }
@@ -325,20 +361,20 @@ function cwRhythmPlan(context, req, targetTrack) {
 	var pitchName = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"][pitch % 12] + (Math.floor(pitch / 12) - 2);
 
 	// 書き込み先にリズム音があるなら、それは Chordeley のトラックのはず
-	var targetMarks = cwRhythmMarks(context, targetTrack, pitch) || [];
+	var targetMarks = cwRhythmMarks(context, targetTrack, pitch, spb) || [];
 	if (cwCountFrom(targetMarks, startBeat) > 0)
 		return { error: "書き込み先「" + cwName(targetTrack) + "」に " + pitchName + " のノートがあります。Chordeley のトラックではなく、音を鳴らすトラックを選んで「選択中のトラックへ」を押してください" };
 
 	var marks = null;
 	if (rh.track) {
 		var named = cwTrackByName(context, String(rh.track), "Chordeley のトラック");
-		if (!named.error) marks = cwRhythmMarks(context, named.track, pitch);
+		if (!named.error) marks = cwRhythmMarks(context, named.track, pitch, spb);
 	}
 	if (marks === null) {
 		var tracks = cwContextTracks(context), found = [], anyMarks = 0;
 		for (var t = 0; t < tracks.length; t++) {
 			if (tracks[t] === targetTrack) continue;
-			var m = cwRhythmMarks(context, tracks[t], pitch);
+			var m = cwRhythmMarks(context, tracks[t], pitch, spb);
 			if (m) anyMarks += m.length;
 			if (m && cwCountFrom(m, startBeat) > 0) found.push({ track: tracks[t], marks: m });
 		}
@@ -410,7 +446,8 @@ function cwWriteNotes(context, track, req) {
 	var ranges = Array.isArray(req.clear) ? req.clear.filter(function (x) {
 		return Array.isArray(x) && typeof x[0] === "number" && typeof x[1] === "number" && x[1] > x[0];
 	}) : [];
-	var cleared = cwClear(context, track, ranges, mp, mf);
+	var spb = typeof req.secondsPerBeat === "number" && req.secondsPerBeat > 0 ? req.secondsPerBeat : 0.5;
+	var cleared = cwClear(context, track, ranges, mp, mf, spb);
 	if (cleared.left > 0)
 		cleared.warning = "古いパートを " + cleared.left + " 個消せませんでした（試した方法：" +
 			(cleared.tried.join(", ") || "なし") + " / 使える機能：" + cwAvailable(context, mp, mf) + "）";
@@ -467,7 +504,8 @@ function cwRun(context) {
 			if (plan.error) { out.message = plan.error; return out; }
 			var clear = Array.isArray(req.clear) ? req.clear.slice() : [];
 			if (plan.endSeconds > plan.startSeconds) clear.push([plan.startSeconds, plan.endSeconds]);
-			job = { clear: clear, notes: plan.notes, startSeconds: plan.startSeconds, endSeconds: plan.endSeconds, velocity: req.velocity };
+			job = { clear: clear, notes: plan.notes, startSeconds: plan.startSeconds, endSeconds: plan.endSeconds,
+			        velocity: req.velocity, secondsPerBeat: req.secondsPerBeat };
 			out.rhythm = plan.rhythm;
 			out.chordsPlaced = plan.chordsPlaced;
 			out.rhythmTrack = rhythmTrackName;
