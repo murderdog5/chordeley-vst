@@ -227,6 +227,17 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     rhythmPitchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         processor.parameters, "rhythmPitch", rhythmPitchBox);
 
+    // ボイシング：積み上げ（ルートから上へ）/ 高さをそろえる（C2〜B2 の1オクターブに入れる）
+    setupLabel (voicingLabel, jp ("ボイシング"));
+    voicingLabel.setJustificationType (juce::Justification::centredRight);
+    voicingBox.addItem (jp ("積み上げ"), 1);
+    voicingBox.addItem (jp ("高さをそろえる"), 2);
+    voicingBox.setTooltip (jp ("積み上げ：ルートから上に積む（Am = A2 C3 E3）\n"
+                               "高さをそろえる：どのコードも C2〜B2 に入れる（Am = C2 E2 A2）"));
+    addAndMakeVisible (voicingBox);
+    voicingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.parameters, "voicing", voicingBox);
+
     setupLabel (templateLabel, jp ("テンプレート"));
     templateBox.setTextWhenNothingSelected (jp ("選んで置き換え"));
     {
@@ -256,6 +267,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         s.numerator = processor.getHostNumerator();
         s.denominator = processor.getHostDenominator();
         s.velocity = processor.getVelocity();
+        s.voicing = processor.getVoicing();
 
         // リズム入力：Studio One から読んだリズム音の位置で並べる
         if (processor.isRhythmMode())
@@ -587,12 +599,19 @@ void ChordeleyEditor::resized()
     strip.setSize (juce::jmax (strip.getPreferredWidth(), stripRow.getWidth()), ChordStrip::cellSize + 16);
 
     auto actionRow = area.removeFromTop (34);
-    statusLabel.setBounds (actionRow.removeFromRight (juce::jmax (200, actionRow.getWidth() - 420)));
-    addButton.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    // 狭い画面ではボタンを縮める（例：幅 920 → 130、最小の 760 → 約 105）
+    const int buttonWidth = juce::jlimit (90, 130, (actionRow.getWidth() - 160 - 16 - 16 - 76 - 6 - 130 - 12) / 3);
+    addButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
     actionRow.removeFromLeft (8);
-    insertButton.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    insertButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
     actionRow.removeFromLeft (8);
-    deleteButton.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    deleteButton.setBounds (actionRow.removeFromLeft (buttonWidth).reduced (0, 2));
+    actionRow.removeFromLeft (16);
+    voicingLabel.setBounds (actionRow.removeFromLeft (76));
+    actionRow.removeFromLeft (6);
+    voicingBox.setBounds (actionRow.removeFromLeft (130).reduced (0, 2));
+    actionRow.removeFromLeft (12);
+    statusLabel.setBounds (actionRow);
 
     area.removeFromTop (10);
 

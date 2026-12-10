@@ -29,7 +29,7 @@ namespace chordeley
             r.startBeat = r.endBeat = t.rhythmStartBeat;
             r.startSeconds = r.endSeconds = t.rhythmStartBeat * secondsPerBeat;
             for (int i = 0; i < count; ++i)
-                r.chordPitches.push_back (chordToNotes (chords[(size_t) i]));
+                r.chordPitches.push_back (chordToNotes (chords[(size_t) i], t.voicing));
             for (auto& m : t.rhythmMap)
                 if (m.first >= t.rhythmStartBeat - 1e-3)
                     r.rhythmMap.push_back (m);
@@ -37,7 +37,7 @@ namespace chordeley
         }
 
         for (int i = 0; i < count; ++i)
-            for (auto pitch : chordToNotes (chords[(size_t) i]))
+            for (auto pitch : chordToNotes (chords[(size_t) i], t.voicing))
                 r.notes.push_back ({ pitch, i * chordBeats, chordBeats });
 
         return r;

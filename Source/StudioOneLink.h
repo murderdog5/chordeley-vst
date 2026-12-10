@@ -53,6 +53,7 @@ namespace chordeley
         double rhythmStartBeat = 0.0;
         juce::String selfTrack;
         std::vector<std::pair<double, double>> rhythmMap;
+        Voicing voicing = Voicing::stack;
     };
 
     // 進行と設定から、書き込む範囲とノートを作る（末尾の空白コードは書かない）

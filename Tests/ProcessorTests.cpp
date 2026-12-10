@@ -507,6 +507,56 @@ int main (int argc, char** argv)
                u8 ("依頼：リズム入力・Chordeley のトラック・8拍目から・コード3つ（末尾の空白は除く、途中の空白は休符）"));
     }
 
+    std::cout << "10. ボイシング（高さをそろえる）" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+        const auto close = Voicing::close;
+        // 例：C → Am → F → G を C2〜B2（48〜59）にそろえる
+        check (chordToNotes (chord (0), close) == std::vector<int> { 48, 52, 55 }, "C  -> C2 E2 G2: " + str (chordToNotes (chord (0), close)));
+        check (chordToNotes (chord (9, Third::min), close) == std::vector<int> { 48, 52, 57 }, "Am -> C2 E2 A2: " + str (chordToNotes (chord (9, Third::min), close)));
+        check (chordToNotes (chord (5), close) == std::vector<int> { 48, 53, 57 }, "F  -> C2 F2 A2: " + str (chordToNotes (chord (5), close)));
+        check (chordToNotes (chord (7), close) == std::vector<int> { 50, 55, 59 }, "G  -> D2 G2 B2: " + str (chordToNotes (chord (7), close)));
+        check (chordToNotes (chord (9, Third::min)) == std::vector<int> { 57, 60, 64 }, u8 ("積み上げは今まで通り Am -> A2 C3 E3"));
+        {
+            Chord d = chord (2, Third::maj, Seventh::min7); d.toggleTension (t9); d.toggleTension (t13);
+            const auto n = chordToNotes (d, close);
+            check (n == std::vector<int> { 48, 50, 52, 54, 57, 59 } && n.front() >= 48 && n.back() <= 59,
+                   u8 ("D7(9,13) も 48〜59 に入る: ") + str (n));
+        }
+
+        // 再生：切り替えると、鳴っているコードもその場で鳴り直す
+        ChordeleyProcessor p;
+        FakePlayHead head;
+        p.setPlayHead (&head);
+        p.setRateAndBufferSizeDetails (sr, block);
+        p.prepareToPlay (sr, block);
+        p.setProgression ({ chord (0), chord (9, Third::min) });
+        auto ev = run (p, head, 0.0, (int) (bar * 1.5 / block), sr, block, bpm);
+        check (notesOnAt (ev, bar) == std::vector<int> { 57, 60, 64 }, u8 ("積み上げで Am: ") + str (notesOnAt (ev, bar)));
+        p.parameters.getParameter ("voicing")->setValueNotifyingHost (1.0f);
+        ev = run (p, head, 6.0, 1, sr, block, bpm);   // 6拍目（Am を鳴らしている途中）
+        check (notesOnAt (ev, 0) == std::vector<int> { 48, 52, 57 }, u8 ("切り替えると、鳴っている Am が C2 E2 A2 で鳴り直す: ") + str (notesOnAt (ev, 0)));
+
+        // Studio One への書き込みと MIDI ファイル
+        LinkTiming t; t.voicing = p.getVoicing();
+        auto req = buildLinkRequest ({ chord (0), chord (7) }, t);
+        std::vector<int> g; for (auto& n : req.notes) if (n.beat == 4.0) g.push_back (n.pitch);
+        check (g == std::vector<int> { 50, 55, 59 }, u8 ("書き込みも G = D2 G2 B2: ") + str (g));
+        MidiExportSettings ms; ms.voicing = p.getVoicing();
+        auto file = progressionToMidiFile ({ chord (9, Third::min) }, ms);
+        std::vector<int> fileNotes;
+        for (auto* e : *file.getTrack (1)) if (e->message.isNoteOn()) fileNotes.push_back (e->message.getNoteNumber());
+        std::sort (fileNotes.begin(), fileNotes.end());
+        check (fileNotes == std::vector<int> { 48, 52, 57 }, u8 ("MIDIファイルも Am = C2 E2 A2: ") + str (fileNotes));
+
+        // 曲ファイルに残る
+        juce::MemoryBlock data;
+        p.getStateInformation (data);
+        ChordeleyProcessor restored;
+        restored.setStateInformation (data.getData(), (int) data.getSize());
+        check (restored.getVoicing() == Voicing::close, u8 ("ボイシングの設定が曲ファイルに残る"));
+    }
+
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;
     return failures == 0 ? 0 : 1;
 }

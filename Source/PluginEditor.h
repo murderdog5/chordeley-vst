@@ -104,6 +104,11 @@ private:
     chordeley::ChordStrip strip;
     juce::TextButton addButton, insertButton, deleteButton;
 
+    // ボイシング（積み上げ / 高さをそろえる）
+    juce::Label voicingLabel;
+    juce::ComboBox voicingBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voicingAttachment;
+
     // Studio One へ自動で書く
     juce::ToggleButton linkToggle;
     juce::TextButton linkTargetButton, linkRetryButton;

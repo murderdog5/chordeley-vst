@@ -46,7 +46,12 @@ namespace chordeley
     const juce::StringArray& rootNames();       // C, Db, D, … B
     const juce::StringArray& tensionNames();    // b9, 9, #9, 11, #11, b13, 13
 
-    std::vector<int> chordToNotes (const Chord& chord);
+    // ボイシング（音の高さの並べ方）
+    //  stack：ルートから上に積む（例：Am = A2 C3 E3、G = G2 B2 D3）
+    //  close：どの音も C2〜B2（MIDI 48〜59）の1オクターブに入れる（例：Am = C2 E2 A2、G = D2 G2 B2）
+    enum class Voicing { stack = 0, close = 1 };
+
+    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing = Voicing::stack);
     juce::String chordLabel (const Chord& chord);  // 例：Am7, Cmaj7(9), Fsus4
 
     // 保存用（プラグインの状態として曲ファイルに残す）

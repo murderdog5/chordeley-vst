@@ -74,6 +74,7 @@ public:
     void updateTrackProperties (const TrackProperties& properties) override;
     int getStartBar() const;
     int getVelocity() const;
+    chordeley::Voicing getVoicing() const;   // 積み上げ / 高さをそろえる
 
     // 再生中のコード番号（0始まり）。再生していなければ -1
     int getPlayingIndex() const { return playingIndex.load(); }
@@ -117,6 +118,7 @@ private:
     // 音を出す側（オーディオスレッド）が使う写し
     std::vector<chordeley::Chord> audioProgression;
     int audioVersion = -1;
+    chordeley::Voicing audioVoicing = chordeley::Voicing::stack;
     int currentIndex = -1;
     std::vector<int> soundingNotes;
 

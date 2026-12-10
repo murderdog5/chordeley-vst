@@ -50,7 +50,7 @@ namespace chordeley
         {
             const double start = startTickOf (i);
             const double end = endTickOf (i);
-            for (auto n : chordToNotes (chords[i]))
+            for (auto n : chordToNotes (chords[i], s.voicing))
             {
                 notes.addEvent (juce::MidiMessage::noteOn (1, n, velocity), start);
                 notes.addEvent (juce::MidiMessage::noteOff (1, n), end);

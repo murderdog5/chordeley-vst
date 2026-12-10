@@ -19,6 +19,7 @@ namespace chordeley
         int numerator = 4;
         int denominator = 4;
         int velocity = 90;
+        Voicing voicing = Voicing::stack;   // 音の高さの並べ方
         // リズム入力のとき：コードごとの [開始拍, 長さ拍]（最初のコードの頭を0とする）。空なら chordBeats で並べる
         std::vector<std::pair<double, double>> timings;
     };

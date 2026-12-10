@@ -19,7 +19,7 @@ namespace chordeley
     // ルートからの距離（半音いくつ上か）
     static const int tensionIntervals[numTensions] = { 13, 14, 15, 17, 18, 20, 21 };
 
-    std::vector<int> chordToNotes (const Chord& chord)
+    std::vector<int> chordToNotes (const Chord& chord, Voicing voicing)
     {
         std::vector<int> notes;
         if (chord.isBlank())
@@ -57,7 +57,8 @@ namespace chordeley
         const int rootNote = rootBaseNote + chord.root;
         for (auto i : intervals)
         {
-            const int n = rootNote + i;
+            // close：1オクターブ（48〜59）に折りたたむ。例：A(57) C(60→48) E(64→52) → 48 52 57
+            const int n = voicing == Voicing::close ? rootBaseNote + (chord.root + i) % 12 : rootNote + i;
             if (n >= 0 && n <= 127 && std::find (notes.begin(), notes.end(), n) == notes.end())
                 notes.push_back (n);
         }
