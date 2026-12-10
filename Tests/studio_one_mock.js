@@ -128,4 +128,37 @@ ok(!r.ok && /選択/.test(r.message), "選択なしならエラー: " + r.messag
 r = runTask(song, { id: "e", target: "Piano", startSeconds: 0, endSeconds: 0, clear: [[0, 6]], velocity: 0.5, notes: [] });
 ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消すだけ（ユーザーのパートは残る）");
 
+// ===== リズム入力 =====
+// 例（ご要望の通り）：C → G → C、Chordeley のトラックの C-1（12）に
+//   1/8音符、1/8休符、1/4音符、3/8休符、1/8音符 → 拍で [0,0.5] [1,2] [3.5,4]
+{
+  const s3 = makeSong();
+  const [chordeleyT, pianoT] = s3.tracks;
+  const rnote = (t, len) => ({ pitch: 12, startTime: { time: t }, endTime: { time: t + len } });
+  s3.mkPart(chordeleyT, 0, 2, [rnote(0, 0.5), rnote(1, 1), rnote(3.5, 0.5), { pitch: 60, startTime: { time: 2 }, endTime: { time: 3 } }]);
+  const rreq = (id, extra) => Object.assign({ id, target: "Piano", self: "Chordeley", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5, clear: [],
+      rhythm: { track: "Chordeley", pitch: 12, startBeat: 0 }, chords: [C, G, C] }, extra || {});
+
+  let rr = runTask(s3, rreq("r1"));
+  const part = live(pianoT)[0];
+  const placed = liveNotes(part).map(n => n.pitch + "@" + n.startTime.time + "+" + n.length).join(" ");
+  ok(rr.ok && rr.added === 9 && live(pianoT).length === 1 && part.startTime.seconds === 0 && part.endTime.seconds === 2,
+     "リズム入力：0〜1小節のパートに9音: " + JSON.stringify(rr.range));
+  ok(placed === "48@0+0.5 52@0+0.5 55@0+0.5 55@1+1 59@1+1 62@1+1 48@3.5+0.5 52@3.5+0.5 55@3.5+0.5",
+     "C が 0〜1/8、G が 1/4〜1/2、C が 7/8〜1小節: " + placed);
+  ok(rr.rhythm.length === 3 && rr.rhythm[1][0] === 1 && rr.rhythm[1][1] === 2, "読んだリズム音の位置を返す（C-1 以外のノートは無視）");
+
+  // コードがあふれる（4つ・リズム3つ）→ 3つまで。2回目は前のパートを置き換える
+  rr = runTask(s3, rreq("r2", { chords: [G, C, G, C], clear: [[0, 2]] }));
+  ok(rr.ok && rr.chordsPlaced === 3 && live(pianoT).length === 1, "コードがあふれたら3つまで書き、前のパートは置き換え");
+
+  // 開始位置を 1拍目にすると、1つ目のコードは [1,2] から
+  rr = runTask(s3, rreq("r3", { rhythm: { track: "Chordeley", pitch: 12, startBeat: 1 }, clear: [[0, 2]] }));
+  ok(rr.ok && rr.chordsPlaced === 2 && rr.range[0] === 0.5 && rr.range[1] === 2, "開始を1拍目にすると、C は1拍目・G は3.5拍目（リズムが足りない分は書かない）");
+
+  // Chordeley 自身のトラックには書かない
+  rr = runTask(s3, rreq("r4", { target: "Chordeley" }));
+  ok(!rr.ok && /自身のトラック/.test(rr.message), "書き込み先が Chordeley 自身ならエラー: " + rr.message);
+}
+
 console.log("ALL PASSED (" + passed + ")");

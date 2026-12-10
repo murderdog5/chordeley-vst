@@ -81,6 +81,11 @@ int main (int argc, char** argv)
     {
         ChordeleyProcessor p;
         p.setTitle (juce::String (juce::CharPointer_UTF8 ("サビ進行")));
+        if (argc >= 4 && juce::String (argv[3]) == "rhythm")   // リズム入力の画面
+        {
+            p.parameters.getParameter ("length")->setValueNotifyingHost (p.parameters.getParameterRange ("length").convertTo0to1 (5));
+            p.setRhythmStartBeat (8.0);
+        }
         std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
         auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
         juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]));
@@ -299,6 +304,142 @@ int main (int argc, char** argv)
         check (b.isLinkEnabled(), u8 ("「Studio One に反映」のオン・オフが曲ファイルに残る"));
 
         box.deleteRecursively();
+    }
+
+
+    std::cout << "8. よく使うコードと表記" << std::endl;
+    {
+        auto withPreset = [] (int root, const char* label)
+        {
+            Chord c; c.root = root;
+            for (auto& p : presets()) if (juce::String (p.label) == label) applyPreset (c, p);
+            return c;
+        };
+        check (chordLabel (withPreset (0, "6")) == "C6" && chordToNotes (withPreset (0, "6")) == std::vector<int> { 48, 52, 55, 69 }, "6 -> C6 (48,52,55,69)");
+        check (chordLabel (withPreset (9, "m6")) == "Am6", "m6 -> Am6: " + chordLabel (withPreset (9, "m6")));
+        check (chordLabel (withPreset (11, "dim7")) == "Bdim7", "dim7 -> Bdim7: " + chordLabel (withPreset (11, "dim7")));
+        check (chordLabel (withPreset (0, "add9")) == "Cadd9", "add9 -> Cadd9: " + chordLabel (withPreset (0, "add9")));
+        check (chordLabel (withPreset (7, "7sus4")) == "G7sus4", "7sus4 -> G7sus4: " + chordLabel (withPreset (7, "7sus4")));
+        check (chordLabel (withPreset (4, "aug")) == "Eaug", "aug -> Eaug");
+        Chord blank; applyPreset (blank, presets()[1]);
+        check (chordLabel (blank) == "Cm", juce::String (juce::CharPointer_UTF8 ("空のセルに押すと C になる: ")) + chordLabel (blank));
+    }
+
+    std::cout << "9. リズム入力（C-1 のノートに合わせて鳴らす）" << std::endl;
+    {
+        auto u8 = [] (const char* t) { return juce::String (juce::CharPointer_UTF8 (t)); };
+        const double spb = sr * 60.0 / bpm;   // 1拍のサンプル数
+        // ご要望の例：C → G → C、C-1 が [0,0.5] [1,2] [3.5,4] 拍
+        const std::vector<std::pair<double, double>> rhythmNotes { { 0.0, 0.5 }, { 1.0, 2.0 }, { 3.5, 4.0 } };
+
+        auto play = [&] (ChordeleyProcessor& p, FakePlayHead& head, double fromBeat, int numBlocks)
+        {
+            std::vector<Event> events;
+            juce::AudioBuffer<float> buffer (2, block);
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                const double blockBeat = fromBeat + (double) b * block / spb;
+                const double blockEndBeat = blockBeat + block / spb;
+                head.info.setIsPlaying (true);
+                head.info.setBpm (bpm);
+                head.info.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+                head.info.setPpqPosition (blockBeat);
+                juce::MidiBuffer midi;
+                for (auto& r : rhythmNotes)
+                {
+                    if (r.first >= blockBeat && r.first < blockEndBeat)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 12, (juce::uint8) 100), (int) std::round ((r.first - blockBeat) * spb));
+                    if (r.second >= blockBeat && r.second < blockEndBeat)
+                        midi.addEvent (juce::MidiMessage::noteOff (1, 12), (int) std::round ((r.second - blockBeat) * spb));
+                }
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);   // リズム音以外は無視される
+                p.processBlock (buffer, midi);
+                for (const auto m : midi)
+                {
+                    auto msg = m.getMessage();
+                    const auto at = (juce::int64) std::round (blockBeat * spb) + m.samplePosition;
+                    if (msg.isNoteOn()) events.push_back ({ at, true, msg.getNoteNumber() });
+                    else if (msg.isNoteOff()) events.push_back ({ at, false, msg.getNoteNumber() });
+                }
+            }
+            return events;
+        };
+        auto offsAt = [] (const std::vector<Event>& ev, juce::int64 sample)
+        {
+            std::vector<int> out; for (auto& e : ev) if (! e.on && e.sample == sample) out.push_back (e.note);
+            std::sort (out.begin(), out.end()); return out;
+        };
+        auto beat = [&] (double b) { return (juce::int64) std::round (b * spb); };
+
+        auto setup = [&] (ChordeleyProcessor& p, FakePlayHead& head)
+        {
+            p.setPlayHead (&head);
+            p.setRateAndBufferSizeDetails (sr, block);
+            p.prepareToPlay (sr, block);
+            p.parameters.getParameter ("length")->setValueNotifyingHost (p.parameters.getParameterRange ("length").convertTo0to1 (5));
+            p.setProgression ({ chord (0), chord (7), chord (0) });
+        };
+
+        ChordeleyProcessor p;
+        FakePlayHead head;
+        setup (p, head);
+        auto ev = play (p, head, 0.0, (int) (beat (4.5) / block) + 1);
+        check (notesOnAt (ev, 0) == std::vector<int> { 48, 52, 55 } && offsAt (ev, beat (0.5)) == std::vector<int> { 48, 52, 55 },
+               u8 ("C は 0〜1/8小節"));
+        check (notesOnAt (ev, beat (1)) == std::vector<int> { 55, 59, 62 } && offsAt (ev, beat (2)) == std::vector<int> { 55, 59, 62 },
+               u8 ("G は 1/4〜1/2小節"));
+        check (notesOnAt (ev, beat (3.5)) == std::vector<int> { 48, 52, 55 } && offsAt (ev, beat (4)) == std::vector<int> { 48, 52, 55 },
+               u8 ("C は 7/8〜1小節"));
+        int ons = 0; for (auto& e : ev) if (e.on) ++ons;
+        check (ons == 9, u8 ("鳴らした音は 3コード×3音 = 9（C3 の入力は無視）: ") + juce::String (ons));
+
+        // 途中から再生：Studio One から読んだ位置（map）で何番目かを数える
+        ChordeleyProcessor q;
+        FakePlayHead head2;
+        setup (q, head2);
+        q.setRhythmMap (rhythmNotes);
+        ev = play (q, head2, 2.0, (int) (beat (2.5) / block) + 1);
+        check (notesOnAt (ev, beat (3.5)) == std::vector<int> { 48, 52, 55 }, u8 ("2拍目から再生しても、3つ目のノートで3つ目のコード C"));
+
+        // カーソル位置（開始）を1拍目にすると、1拍目のノートから1つ目のコード
+        ChordeleyProcessor r;
+        FakePlayHead head3;
+        setup (r, head3);
+        r.setProgression ({ chord (9, Third::min), chord (5) });
+        head3.info.setIsPlaying (false); head3.info.setPpqPosition (1.0); head3.info.setBpm (bpm);
+        { juce::AudioBuffer<float> buf (2, block); juce::MidiBuffer m; r.processBlock (buf, m); }   // 止まっている＝カーソル位置
+        r.setRhythmStartToCursor();
+        check (std::abs (r.getRhythmStartBeat() - 1.0) < 1e-9, u8 ("カーソル位置（1拍目）を開始として覚える"));
+        ev = play (r, head3, 0.0, (int) (beat (4.5) / block) + 1);
+        check (notesOnAt (ev, 0).empty() && notesOnAt (ev, beat (1)) == std::vector<int> { 57, 60, 64 }
+               && notesOnAt (ev, beat (3.5)) == std::vector<int> { 53, 57, 60 },
+               u8 ("開始前のノートは使わず、1拍目に Am、3.5拍目に F（コードが尽きたら行けるところまで）"));
+
+        // 保存に残る
+        juce::MemoryBlock data;
+        q.setRhythmStartBeat (8.0);
+        q.getStateInformation (data);
+        ChordeleyProcessor restored;
+        restored.setStateInformation (data.getData(), (int) data.getSize());
+        check (restored.isRhythmMode() && restored.getRhythmStartBeat() == 8.0 && restored.getRhythmMap().size() == 3,
+               u8 ("リズム入力・開始位置・読んだ位置が曲ファイルに残る"));
+
+        // MIDI ドラッグもリズムの位置で
+        MidiExportSettings s;
+        s.timings = { { 0.0, 0.5 }, { 1.0, 1.0 }, { 3.5, 0.5 } };
+        auto file = progressionToMidiFile ({ chord (0), chord (7), chord (0), chord (5) }, s);
+        auto* track = file.getTrack (1);
+        std::vector<double> starts;
+        for (auto* e : *track) if (e->message.isNoteOn()) starts.push_back (e->message.getTimeStamp() / 480.0);
+        check (starts.size() == 9 && starts[3] == 1.0 && starts[8] == 3.5, u8 ("MIDIファイルもリズムの位置（あふれた4つ目は書かない）"));
+
+        // Studio One への依頼
+        LinkTiming t; t.rhythm = true; t.rhythmPitch = 12; t.rhythmStartBeat = 8.0; t.selfTrack = "Chordeley";
+        auto req = buildLinkRequest ({ chord (0), Chord(), chord (7), Chord() }, t);
+        auto parsed = juce::JSON::parse (linkRequestToJson (req, "x", "Piano", {}));
+        check (parsed["mode"].toString() == "rhythm" && parsed["rhythm"]["track"].toString() == "Chordeley"
+               && (double) parsed["rhythm"]["startBeat"] == 8.0 && parsed["chords"].size() == 3 && parsed["chords"][1].size() == 0,
+               u8 ("依頼：リズム入力・Chordeley のトラック・8拍目から・コード3つ（末尾の空白は除く、途中の空白は休符）"));
     }
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;

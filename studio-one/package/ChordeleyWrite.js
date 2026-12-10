@@ -11,6 +11,12 @@
       "velocity": 0.709,                     ← 0〜1
       "notes": [{ "pitch": 48, "beat": 0, "length": 4 }, ...] }  ← beat・length は範囲の頭からの拍（4分音符=1）
 
+  リズム入力（"mode": "rhythm"）のとき：
+    "rhythm": { "track": "Chordeley", "pitch": 12, "startBeat": 8 },  ← このトラックの C-1（12）のノートを、8拍目以降から順に使う
+    "chords": [[48,52,55], [], [55,59,62]],   ← コードごとの音（空は休符）。リズムのノート1つにコード1つ
+    "secondsPerBeat": 0.5
+    → 書いた範囲 "range" と、読んだリズム音の位置 "rhythm"（拍）を result.json に返す
+
   消し方：範囲にすっぽり入るパートはパートごと消す（removeEvent ですぐ消し、消えたか確かめる）。
         はみ出すパートは、範囲内で始まるノートだけ消す。
   部品の呼び方は studio-one-mcp（MIT ライセンス）を参考にした https://github.com/NeanderthalMan/studio-one-mcp
@@ -237,6 +243,71 @@ function cwAvailable(context, mp, mf) {
 	return names.length ? names.join(", ") : "なし";
 }
 
+// トラック名から1本に決める
+function cwTrackByName(context, name, what) {
+	var tracks = cwContextTracks(context), hits = [];
+	for (var i = 0; i < tracks.length; i++) if (cwName(tracks[i]) === name) hits.push(tracks[i]);
+	if (hits.length === 1) return { track: hits[0] };
+	if (!hits.length) return { error: what + "「" + name + "」が見つかりません" };
+	return { error: what + "「" + name + "」という名前のトラックが複数あります（名前を変えてください）" };
+}
+
+// リズム入力：Chordeley のトラックのリズム音を読み、コードを置く位置を決める
+function cwRhythmPlan(context, req) {
+	var rh = req.rhythm || {};
+	var found = cwTrackByName(context, String(rh.track || ""), "Chordeley のトラック");
+	if (found.error) return found;
+	var pitch = typeof rh.pitch === "number" ? rh.pitch : 12;
+	var startBeat = typeof rh.startBeat === "number" ? rh.startBeat : 0;
+	var spb = typeof req.secondsPerBeat === "number" && req.secondsPerBeat > 0 ? req.secondsPerBeat : 0.5;
+
+	// リズム音を全部集める（曲の頭からの拍）
+	var marks = [], parts = cwIterate(found.track) || [];
+	for (var i = 0; i < parts.length; i++) {
+		var partBeat = cwBeats(context, cwSeconds(parts[i].startTime));
+		var notes = cwIterate(parts[i]);
+		if (partBeat === null || notes === null) return { error: "Chordeley のトラックのノートを読めません" };
+		for (var n = 0; n < notes.length; n++) {
+			var note = notes[n];
+			if (note.pitch !== pitch || !note.startTime || typeof note.startTime.time !== "number") continue;
+			var s = partBeat + note.startTime.time;
+			var e = note.endTime && typeof note.endTime.time === "number" ? partBeat + note.endTime.time
+				: typeof note.length === "number" ? s + note.length : s;
+			if (e > s) marks.push([s, e]);
+		}
+	}
+	marks.sort(function (a, b) { return a[0] - b[0]; });
+	var used = [];
+	for (var k = 0; k < marks.length; k++) {
+		if (marks[k][0] < startBeat - CW_EPS) continue;
+		if (used.length && Math.abs(used[used.length - 1][0] - marks[k][0]) < CW_EPS) continue;   // 同じ位置の重なりは1つ
+		used.push(marks[k]);
+	}
+
+	// ノート1つにコード1つ。足りない・あふれる分は行けるところまで
+	var chords = Array.isArray(req.chords) ? req.chords : [];
+	var count = Math.min(used.length, chords.length);
+	var first = -1, last = -1;
+	for (var c = 0; c < count; c++) {
+		if (!Array.isArray(chords[c]) || !chords[c].length) continue;
+		if (first < 0) first = c;
+		last = c;
+	}
+	var plan = { notes: [], rhythm: used, startSeconds: 0, endSeconds: 0, chordsPlaced: 0 };
+	if (first < 0) return plan;
+	var rangeStart = used[first][0], rangeEnd = rangeStart;
+	for (var d = first; d <= last; d++) rangeEnd = Math.max(rangeEnd, used[d][1]);
+	for (var j = first; j <= last; j++) {
+		if (!Array.isArray(chords[j]) || !chords[j].length) continue;
+		plan.chordsPlaced++;
+		for (var q = 0; q < chords[j].length; q++)
+			plan.notes.push({ pitch: chords[j][q], beat: used[j][0] - rangeStart, length: used[j][1] - used[j][0] });
+	}
+	plan.startSeconds = rangeStart * spb;
+	plan.endSeconds = rangeEnd * spb;
+	return plan;
+}
+
 function cwWriteNotes(context, track, req) {
 	var root = context.functions ? context.functions.root : null;
 	var mp = cwHas(root, "createFunctions") ? root.createFunctions("MusicPartFunctions") : null;
@@ -254,7 +325,7 @@ function cwWriteNotes(context, track, req) {
 			(cleared.tried.join(", ") || "なし") + " / 使える機能：" + cwAvailable(context, mp, mf) + "）";
 
 	var notes = Array.isArray(req.notes) ? req.notes : [];
-	if (!notes.length) return { added: 0, cleared: cleared };
+	if (!notes.length) return { added: 0, cleared: cleared, range: null };
 
 	var s = cwMediaTime(context, req.startSeconds), e = cwMediaTime(context, req.endSeconds);
 	if (!s || !e) return { error: "時間の指定が作れません" };
@@ -279,7 +350,7 @@ function cwWriteNotes(context, track, req) {
 		added++;
 	}
 	mf.executeImmediately = false;
-	return { added: added, cleared: cleared };
+	return { added: added, cleared: cleared, range: [req.startSeconds, req.endSeconds] };
 }
 
 function cwRun(context) {
@@ -293,11 +364,27 @@ function cwRun(context) {
 		var found = cwFindTarget(context, typeof req.target === "string" ? req.target : "");
 		if (found.error) { out.message = found.error; return out; }
 		out.track = cwName(found.track);
+		if (req.self && out.track === req.self) {
+			out.message = "書き込み先が Chordeley 自身のトラック「" + out.track + "」です。別のトラックを選んで「選択中のトラックへ」を押してください";
+			return out;
+		}
 
-		var r = cwWriteNotes(context, found.track, req);
+		var job = req;
+		if (req.mode === "rhythm") {
+			var plan = cwRhythmPlan(context, req);
+			if (plan.error) { out.message = plan.error; return out; }
+			var clear = Array.isArray(req.clear) ? req.clear.slice() : [];
+			if (plan.endSeconds > plan.startSeconds) clear.push([plan.startSeconds, plan.endSeconds]);
+			job = { clear: clear, notes: plan.notes, startSeconds: plan.startSeconds, endSeconds: plan.endSeconds, velocity: req.velocity };
+			out.rhythm = plan.rhythm;
+			out.chordsPlaced = plan.chordsPlaced;
+		}
+
+		var r = cwWriteNotes(context, found.track, job);
 		if (r.error) { out.message = r.error; return out; }
 		out.ok = true;
 		out.added = r.added;
+		out.range = r.range;
 		out.deletedParts = r.cleared.parts;
 		out.deletedNotes = r.cleared.notes;
 		out.removedWith = r.cleared.used;

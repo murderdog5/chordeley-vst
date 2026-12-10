@@ -16,6 +16,7 @@ class ChordeleyProcessor : public juce::AudioProcessor
 {
 public:
     static constexpr int maxChords = 512;
+    static constexpr int maxRhythmNotes = 4096;
 
     ChordeleyProcessor();
     ~ChordeleyProcessor() override;
@@ -50,8 +51,26 @@ public:
     juce::String getTitle() const;
     void setTitle (const juce::String& title);
 
-    // 1コードの長さ（小節）。0.25, 0.5, 1, 2, 4 のどれか
+    // 1コードの長さ（小節）。0.25, 0.5, 1, 2, 4 のどれか（リズム入力のときは 1）
     double getChordLengthBars() const;
+
+    // ===== リズム入力 =====
+    // Chordeley のトラックに描いた「リズム音」（例：C-1）のノート1つにつき、コードを1つ当てる
+    // 例：C → G → C、リズム音が 0〜1/8、1/4〜1/2、7/8〜1小節 → C・G・C がその位置と長さで鳴る
+    bool isRhythmMode() const;
+    int getRhythmPitch() const;
+    double getRhythmStartBeat() const { return rhythmStartBeat.load(); }   // 4分音符の拍。0 = 曲の頭
+    void setRhythmStartToCursor();                                         // 今のカーソル位置を開始にする
+    void setRhythmStartBeat (double beat);
+    // Studio One から読み取ったリズム音の位置（曲の頭からの拍 [開始, 終了]）
+    std::vector<std::pair<double, double>> getRhythmMap() const;
+    void setRhythmMap (const std::vector<std::pair<double, double>>& map);
+    // リズム音の名前（Studio One の呼び方：60 = C3、12 = C-1）
+    static juce::String noteName (int midiNote);
+
+    // DAWが教えてくれるこのトラックの名前（Studio One から書き込むときに使う）
+    juce::String getHostTrackName() const;
+    void updateTrackProperties (const TrackProperties& properties) override;
     int getStartBar() const;
     int getVelocity() const;
 
@@ -85,6 +104,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     void sendNotesOff (juce::MidiBuffer& midi, int sample);
+    void processRhythm (juce::MidiBuffer& midi, int numSamples, double ppq, double samplesPerBeat);
     void switchToChord (juce::MidiBuffer& midi, int index, int sample);
 
     // 画面側が持つ進行（SpinLockで守る）
@@ -105,6 +125,20 @@ private:
     std::atomic<int> hostNumerator { 4 };
     std::atomic<int> hostDenominator { 4 };
     std::atomic<bool> hostTimingReceived { false };
+    std::atomic<double> hostPpq { 0.0 };
+
+    // リズム入力
+    std::atomic<double> rhythmStartBeat { 0.0 };
+    std::vector<std::pair<double, double>> rhythmMap;        // progressionLock で守る
+    int rhythmMapVersion = 0;
+    std::vector<std::pair<double, double>> audioRhythmMap;   // 音を出す側の写し
+    int audioRhythmVersion = -1;
+    struct RhythmEvent { int sample; bool on; };
+    std::vector<RhythmEvent> rhythmEvents;
+    bool rhythmRunning = false;
+    double rhythmExpectedPpq = 0.0;
+    int rhythmBase = 0, rhythmLive = 0, rhythmHeld = 0;
+    juce::String hostTrackName;
 
     // Studio One への書き込み（0.1秒ごとに確認）
     struct LinkTimer : juce::Timer

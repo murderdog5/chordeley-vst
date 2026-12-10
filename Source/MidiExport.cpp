@@ -20,8 +20,19 @@ namespace chordeley
         while (! chords.empty() && chords.back().isBlank())
             chords.pop_back();
 
+        const bool useTimings = ! s.timings.empty();
+        if (useTimings && chords.size() > s.timings.size())
+            chords.resize (s.timings.size());   // リズムが足りなければ行けるところまで
+        while (! chords.empty() && chords.back().isBlank())
+            chords.pop_back();
+
         const double chordTicks = s.chordBeats * ticksPerQuarter;
-        const double endTick = chordTicks * (double) chords.size();
+        auto startTickOf = [&] (size_t i) { return useTimings ? s.timings[i].first * ticksPerQuarter : chordTicks * (double) i; };
+        auto endTickOf = [&] (size_t i) { return useTimings ? (s.timings[i].first + s.timings[i].second) * ticksPerQuarter
+                                                            : chordTicks * (double) (i + 1); };
+        double endTick = 0.0;
+        for (size_t i = 0; i < chords.size(); ++i)
+            endTick = juce::jmax (endTick, endTickOf (i));
 
         // テンポ用トラック
         juce::MidiMessageSequence conductor;
@@ -37,8 +48,8 @@ namespace chordeley
         const auto velocity = (juce::uint8) juce::jlimit (1, 127, s.velocity);
         for (size_t i = 0; i < chords.size(); ++i)
         {
-            const double start = chordTicks * (double) i;
-            const double end = start + chordTicks;
+            const double start = startTickOf (i);
+            const double end = endTickOf (i);
             for (auto n : chordToNotes (chords[i]))
             {
                 notes.addEvent (juce::MidiMessage::noteOn (1, n, velocity), start);

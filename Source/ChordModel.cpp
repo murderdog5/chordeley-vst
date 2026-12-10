@@ -74,6 +74,15 @@ namespace chordeley
         juce::String label = rootNames()[chord.root];
         const bool minor = chord.third == Third::min;
 
+        const bool only13 = chord.tensions == (1 << t13);
+        const bool noSeventh = chord.seventh == Seventh::none;
+
+        // アプリと同じ書き方：dim7、6、m6
+        if (minor && chord.fifth == Fifth::dim && noSeventh && only13)
+            return label + "dim7";
+        if ((minor || chord.third == Third::maj) && chord.fifth == Fifth::perfect && noSeventh && only13)
+            return label + (minor ? "m6" : "6");
+
         // よく使う形はまとめた書き方にする
         if (minor && chord.fifth == Fifth::dim && chord.seventh == Seventh::min7)
             label << "m7b5";
@@ -99,8 +108,14 @@ namespace chordeley
             if (chord.hasTension ((Tension) t))
                 tens.add (tensionNames()[t]);
 
+        // 7th なしにテンションを足すときは add（例：Cadd9）、7th ありはかっこ（例：Cmaj7(9)）
         if (! tens.isEmpty())
-            label << "(" << tens.joinIntoString (",") << ")";
+        {
+            if (noSeventh && chord.third != Third::no3)
+                label << "add" << tens.joinIntoString ("");
+            else
+                label << "(" << tens.joinIntoString (",") << ")";
+        }
 
         return label;
     }
@@ -125,6 +140,44 @@ namespace chordeley
         c.seventh = (Seventh) juce::jlimit (0, 2, (int) v.getProperty ("seventh", 0));
         c.tensions = (int) v.getProperty ("tensions", 0) & ((1 << numTensions) - 1);
         return c;
+    }
+
+    const std::vector<Preset>& presets()
+    {
+        static const std::vector<Preset> list {
+            { "maj",   Third::maj,  Fifth::perfect, Seventh::none, 0 },
+            { "m",     Third::min,  Fifth::perfect, Seventh::none, 0 },
+            { "7",     Third::maj,  Fifth::perfect, Seventh::min7, 0 },
+            { "maj7",  Third::maj,  Fifth::perfect, Seventh::maj7, 0 },
+            { "m7",    Third::min,  Fifth::perfect, Seventh::min7, 0 },
+            { "mM7",   Third::min,  Fifth::perfect, Seventh::maj7, 0 },
+            { "m7b5",  Third::min,  Fifth::dim,     Seventh::min7, 0 },
+            { "dim",   Third::min,  Fifth::dim,     Seventh::none, 0 },
+            { "dim7",  Third::min,  Fifth::dim,     Seventh::none, 1 << t13 },
+            { "aug",   Third::maj,  Fifth::aug,     Seventh::none, 0 },
+            { "sus2",  Third::sus2, Fifth::perfect, Seventh::none, 0 },
+            { "sus4",  Third::sus4, Fifth::perfect, Seventh::none, 0 },
+            { "7sus4", Third::sus4, Fifth::perfect, Seventh::min7, 0 },
+            { "6",     Third::maj,  Fifth::perfect, Seventh::none, 1 << t13 },
+            { "m6",    Third::min,  Fifth::perfect, Seventh::none, 1 << t13 },
+            { "add9",  Third::maj,  Fifth::perfect, Seventh::none, 1 << t9 },
+        };
+        return list;
+    }
+
+    void applyPreset (Chord& chord, const Preset& p)
+    {
+        if (chord.isBlank())
+            chord.root = 0;   // 空のセルなら C にする
+        chord.third = p.third;
+        chord.fifth = p.fifth;
+        chord.seventh = p.seventh;
+        chord.tensions = p.tensions;
+    }
+
+    bool matchesPreset (const Chord& c, const Preset& p)
+    {
+        return ! c.isBlank() && c.third == p.third && c.fifth == p.fifth && c.seventh == p.seventh && c.tensions == p.tensions;
     }
 
     static Chord make (int root, Third third = Third::maj, Seventh seventh = Seventh::none)

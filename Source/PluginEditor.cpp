@@ -197,7 +197,7 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     {
         int id = 1;
         for (auto& name : ChordeleyProcessor::lengthChoiceNames())
-            lengthBox.addItem (name + jp (" 小節"), id++);
+            lengthBox.addItem (name == "rhythm" ? jp ("リズム入力") : name + jp (" 小節"), id++);
     }
     addAndMakeVisible (lengthBox);
     lengthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -209,6 +209,23 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     addAndMakeVisible (startBarSlider);
     startBarAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         processor.parameters, "startBar", startBarSlider);
+
+    // リズム入力：開始位置（カーソル）とリズム音
+    rhythmStartButton.setTooltip (jp ("今のカーソル位置を開始にします。ここから後のリズム音に、1つ目のコードから順に当てます"));
+    rhythmStartButton.onClick = [this]
+    {
+        processor.setRhythmStartToCursor();
+        updateRhythmControls();
+        processor.linkWriteNow();   // 書き込み先が決まっていればすぐ書く
+    };
+    addChildComponent (rhythmStartButton);
+
+    for (int n = 0; n <= 127; ++n)
+        rhythmPitchBox.addItem (ChordeleyProcessor::noteName (n), n + 1);
+    rhythmPitchBox.setTooltip (jp ("長さを決めるのに使う音（Chordeley のトラックに描く）"));
+    addChildComponent (rhythmPitchBox);
+    rhythmPitchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.parameters, "rhythmPitch", rhythmPitchBox);
 
     setupLabel (templateLabel, jp ("テンプレート"));
     templateBox.setTextWhenNothingSelected (jp ("選んで置き換え"));
@@ -239,6 +256,24 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
         s.numerator = processor.getHostNumerator();
         s.denominator = processor.getHostDenominator();
         s.velocity = processor.getVelocity();
+
+        // リズム入力：Studio One から読んだリズム音の位置で並べる
+        if (processor.isRhythmMode())
+        {
+            const double start = processor.getRhythmStartBeat();
+            double first = -1.0;
+            for (auto& r : processor.getRhythmMap())
+            {
+                if (r.first < start - 1e-3) continue;
+                if (first < 0.0) first = r.first;
+                s.timings.push_back ({ r.first - first, r.second - r.first });
+            }
+            if (s.timings.empty())
+            {
+                setStatus (jp ("リズム音の位置がまだ分かりません（先に Studio One へ反映してください）"), true);
+                return juce::File();
+            }
+        }
 
         bool hasChord = false;
         for (auto& c : chords) hasChord = hasChord || ! c.isBlank();
@@ -297,6 +332,13 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     for (int i = 0; i < 12; ++i)
         makeButton (rootButtons, rootNames()[i], [this, i] { editSelected ([i] (Chord& c) { c.root = i; }); });
 
+    setupLabel (presetLabel, jp ("よく使う"));
+    for (auto& preset : presets())
+    {
+        const Preset* p = &preset;
+        makeButton (presetButtons, preset.label, [this, p] { editSelected ([p] (Chord& c) { applyPreset (c, *p); }); });
+    }
+
     setupLabel (thirdLabel, "Third");
     const char* thirdNames[] = { "maj", "min", "sus2", "sus4", "no3rd" };
     for (int i = 0; i < 5; ++i)
@@ -345,10 +387,11 @@ ChordeleyEditor::ChordeleyEditor (ChordeleyProcessor& p)
     addAndMakeVisible (linkStatusLabel);
 
     setResizable (true, true);
-    setResizeLimits (760, 480, 2000, 940);
-    setSize (920, 512);
+    setResizeLimits (760, 520, 2000, 980);
+    setSize (920, 552);
 
     reloadFromProcessor();
+    updateRhythmControls();
     startTimerHz (30);
 }
 
@@ -421,6 +464,36 @@ void ChordeleyEditor::refreshControls()
         b->setToggleState (chord.hasTension ((Tension) (int) b->getProperties()["tension"]), juce::dontSendNotification);
 
     deleteButton.setEnabled (has);
+
+    for (size_t i = 0; i < presetButtons.size(); ++i)
+        presetButtons[i]->setToggleState (has && matchesPreset (chord, presets()[i]), juce::dontSendNotification);
+}
+
+void ChordeleyEditor::updateRhythmControls()
+{
+    const bool rhythm = processor.isRhythmMode();
+    const double start = processor.getRhythmStartBeat();
+    if (rhythm == lastRhythmMode && start == lastRhythmStart)
+        return;
+
+    const bool modeChanged = rhythm != lastRhythmMode;
+    lastRhythmMode = rhythm;
+    lastRhythmStart = start;
+
+    // 例：4/4 で 9拍目 → 「3小節目 1拍」
+    const double beatsPerBar = processor.getHostNumerator() * 4.0 / juce::jmax (1, processor.getHostDenominator());
+    const int bar = (int) std::floor (start / beatsPerBar + 1e-9);
+    const double beatInBar = start - bar * beatsPerBar + 1.0;
+    rhythmStartButton.setButtonText (jp ("カーソル位置から（") + juce::String (bar + 1) + jp ("小節目 ")
+                                     + juce::String (beatInBar, std::abs (beatInBar - std::round (beatInBar)) < 1e-6 ? 0 : 2)
+                                     + jp ("拍）"));
+
+    rhythmStartButton.setVisible (rhythm);
+    rhythmPitchBox.setVisible (rhythm);
+    startBarSlider.setVisible (! rhythm);
+    startLabel.setText (rhythm ? jp ("リズム開始") : jp ("開始小節"), juce::dontSendNotification);
+    if (modeChanged)
+        resized();
 }
 
 void ChordeleyEditor::setStatus (const juce::String& message, bool isError)
@@ -435,6 +508,7 @@ void ChordeleyEditor::timerCallback()
         reloadFromProcessor();
 
     strip.setPlayingIndex (processor.getPlayingIndex());
+    updateRhythmControls();
 
     const bool linkOn = processor.isLinkEnabled();
     if (linkToggle.getToggleState() != linkOn)
@@ -480,17 +554,26 @@ void ChordeleyEditor::resized()
 
     auto column = [&top] (int width) { auto c = top.removeFromLeft (width); top.removeFromLeft (12); return c; };
 
-    auto titleCol = column (juce::jmax (160, top.getWidth() - 3 * 150 - 36 - 20));
+    auto titleCol = column (juce::jmax (120, top.getWidth() - 3 * 150 - 36 - 20 - (processor.isRhythmMode() ? 146 : 0)));
     titleLabel.setBounds (titleCol.removeFromTop (20));
     titleEditor.setBounds (titleCol.removeFromTop (32));
 
-    auto lengthCol = column (130);
+    const bool rhythm = processor.isRhythmMode();
+    auto lengthCol = column (rhythm ? 196 : 130);
     lengthLabel.setBounds (lengthCol.removeFromTop (20));
-    lengthBox.setBounds (lengthCol.removeFromTop (32));
+    auto lengthRow = lengthCol.removeFromTop (32);
+    if (rhythm)
+    {
+        rhythmPitchBox.setBounds (lengthRow.removeFromRight (70));
+        lengthRow.removeFromRight (6);
+    }
+    lengthBox.setBounds (lengthRow);
 
-    auto startCol = column (130);
+    auto startCol = column (rhythm ? 210 : 130);
     startLabel.setBounds (startCol.removeFromTop (20));
-    startBarSlider.setBounds (startCol.removeFromTop (32));
+    auto startRow = startCol.removeFromTop (32);
+    startBarSlider.setBounds (startRow);
+    rhythmStartButton.setBounds (startRow);
 
     auto templateCol = column (150);
     templateLabel.setBounds (templateCol.removeFromTop (20));
@@ -525,6 +608,7 @@ void ChordeleyEditor::resized()
         }
     };
 
+    layoutRow (presetLabel, presetButtons, juce::jlimit (40, 64, (area.getWidth() - 70) / 16));
     const int rootWidth = juce::jlimit (40, 70, (area.getWidth() - 70) / 12);
     layoutRow (rootLabel, rootButtons, rootWidth);
     layoutRow (thirdLabel, thirdButtons, 76);

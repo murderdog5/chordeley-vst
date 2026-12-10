@@ -109,7 +109,17 @@ private:
     juce::TextButton linkTargetButton, linkRetryButton;
     juce::Label linkStatusLabel;
 
+    // リズム入力（コードの長さで「リズム入力」を選んだとき）
+    juce::TextButton rhythmStartButton;
+    juce::ComboBox rhythmPitchBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> rhythmPitchAttachment;
+    bool lastRhythmMode = false;
+    double lastRhythmStart = -1.0;
+    void updateRhythmControls();
+
     // 編集ボタン
+    juce::Label presetLabel;
+    std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
     juce::Label rootLabel, thirdLabel, fifthLabel, seventhLabel, tensionLabel;
     std::vector<std::unique_ptr<juce::TextButton>> rootButtons, thirdButtons, fifthButtons,
                                                    seventhButtons, tensionButtons;

@@ -19,6 +19,8 @@ namespace chordeley
         int numerator = 4;
         int denominator = 4;
         int velocity = 90;
+        // リズム入力のとき：コードごとの [開始拍, 長さ拍]（最初のコードの頭を0とする）。空なら chordBeats で並べる
+        std::vector<std::pair<double, double>> timings;
     };
 
     juce::MidiFile progressionToMidiFile (const std::vector<Chord>& chords, const MidiExportSettings& settings);

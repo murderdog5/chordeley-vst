@@ -29,7 +29,15 @@ namespace chordeley
         double startSeconds = 0.0, endSeconds = 0.0;
         double startBeat = 0.0, endBeat = 0.0;
         double velocity = 0.7;   // 0〜1
+        double secondsPerBeat = 0.5;
         std::vector<LinkNote> notes;
+        juce::String selfTrack;   // Chordeley 自身のトラック名（ここへは書かない）
+
+        // リズム入力：位置は Studio One 側で、selfTrack のリズム音から決める
+        bool rhythm = false;
+        int rhythmPitch = 12;
+        double rhythmStartBeat = 0.0;
+        std::vector<std::vector<int>> chordPitches;   // コードごとの音。空なら休符
     };
 
     struct LinkTiming
@@ -39,6 +47,10 @@ namespace chordeley
         int velocity = 90;
         double bpm = 120.0;
         int numerator = 4, denominator = 4;
+        bool rhythm = false;
+        int rhythmPitch = 12;
+        double rhythmStartBeat = 0.0;
+        juce::String selfTrack;
     };
 
     // 進行と設定から、書き込む範囲とノートを作る（末尾の空白コードは書かない）
@@ -59,6 +71,8 @@ namespace chordeley
         std::function<bool (std::vector<Chord>&, LinkTiming&)> readSource;
         // 合図を送る。送れなければエラー文を返す（テストでは差し替える）
         std::function<juce::String()> ringDoorbell;
+        // Studio One が読んだリズム音の位置（曲の頭からの拍）を受け取る
+        std::function<void (const std::vector<std::pair<double, double>>&)> onRhythmMap;
 
         StudioOneLink();
         ~StudioOneLink();

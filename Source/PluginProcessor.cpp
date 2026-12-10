@@ -5,14 +5,14 @@ using namespace chordeley;
 
 const juce::StringArray& ChordeleyProcessor::lengthChoiceNames()
 {
-    static const juce::StringArray names { "1/4", "1/2", "1", "2", "4" };
+    static const juce::StringArray names { "1/4", "1/2", "1", "2", "4", "rhythm" };
     return names;
 }
 
 double ChordeleyProcessor::lengthChoiceBars (int index)
 {
     static const double bars[] = { 0.25, 0.5, 1.0, 2.0, 4.0 };
-    return bars[juce::jlimit (0, 4, index)];
+    return index == 5 ? 1.0 : bars[juce::jlimit (0, 4, index)];
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout ChordeleyProcessor::createLayout()
@@ -24,6 +24,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ChordeleyProcessor::createLa
         juce::ParameterID { "startBar", 1 }, "Start Bar", 1, 999, 1));
     layout.add (std::make_unique<juce::AudioParameterInt> (
         juce::ParameterID { "velocity", 1 }, "Velocity", 1, 127, 90));
+    layout.add (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "rhythmPitch", 1 }, "Rhythm Note", 0, 127, 12));   // 12 = C-1（Studio One の呼び方）
     return layout;
 }
 
@@ -35,6 +37,8 @@ ChordeleyProcessor::ChordeleyProcessor()
     progression = templates().front().chords;
     audioProgression.reserve (maxChords);
     soundingNotes.reserve (128);
+    audioRhythmMap.reserve (maxRhythmNotes);
+    rhythmEvents.reserve (1024);
 
     link.readSource = [this] (std::vector<Chord>& chords, LinkTiming& timing)
     {
@@ -47,9 +51,14 @@ ChordeleyProcessor::ChordeleyProcessor()
         timing.bpm = getHostBpm();
         timing.numerator = getHostNumerator();
         timing.denominator = getHostDenominator();
+        timing.rhythm = isRhythmMode();
+        timing.rhythmPitch = getRhythmPitch();
+        timing.rhythmStartBeat = getRhythmStartBeat();
+        timing.selfTrack = getHostTrackName();
         return true;
     };
     link.ringDoorbell = [this] { return doorbell.ring(); };
+    link.onRhythmMap = [this] (const std::vector<std::pair<double, double>>& map) { setRhythmMap (map); };
     linkTimer.callback = [this]
     {
         const juce::ScopedLock lock (linkLock);
@@ -124,6 +133,58 @@ double ChordeleyProcessor::getChordLengthBars() const
     return lengthChoiceBars ((int) *parameters.getRawParameterValue ("length"));
 }
 
+bool ChordeleyProcessor::isRhythmMode() const
+{
+    return (int) *parameters.getRawParameterValue ("length") == 5;
+}
+
+int ChordeleyProcessor::getRhythmPitch() const
+{
+    return (int) *parameters.getRawParameterValue ("rhythmPitch");
+}
+
+void ChordeleyProcessor::setRhythmStartToCursor()
+{
+    setRhythmStartBeat (hostPpq.load());
+}
+
+void ChordeleyProcessor::setRhythmStartBeat (double beat)
+{
+    rhythmStartBeat.store (juce::jmax (0.0, std::round (beat * 1000.0) / 1000.0));
+    const juce::SpinLock::ScopedLockType lock (progressionLock);
+    ++rhythmMapVersion;   // 鳴らす側に数え直してもらう
+}
+
+std::vector<std::pair<double, double>> ChordeleyProcessor::getRhythmMap() const
+{
+    const juce::SpinLock::ScopedLockType lock (progressionLock);
+    return rhythmMap;
+}
+
+void ChordeleyProcessor::setRhythmMap (const std::vector<std::pair<double, double>>& map)
+{
+    const juce::SpinLock::ScopedLockType lock (progressionLock);
+    rhythmMap.assign (map.begin(), map.begin() + (long) juce::jmin ((int) map.size(), maxRhythmNotes));
+    ++rhythmMapVersion;
+}
+
+juce::String ChordeleyProcessor::noteName (int n)
+{
+    return rootNames()[((n % 12) + 12) % 12] + juce::String (n / 12 - 2);
+}
+
+juce::String ChordeleyProcessor::getHostTrackName() const
+{
+    const juce::SpinLock::ScopedLockType lock (progressionLock);
+    return hostTrackName;
+}
+
+void ChordeleyProcessor::updateTrackProperties (const TrackProperties& properties)
+{
+    const juce::SpinLock::ScopedLockType lock (progressionLock);
+    hostTrackName = properties.name;
+}
+
 int ChordeleyProcessor::getStartBar() const
 {
     return (int) *parameters.getRawParameterValue ("startBar");
@@ -188,7 +249,23 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
-    midi.clear();   // 入ってきたMIDIは使わない
+
+    // リズム入力のときだけ、入ってきたリズム音を拾う。それ以外の入力は使わない
+    const bool rhythm = isRhythmMode();
+    rhythmEvents.clear();
+    if (rhythm)
+    {
+        const int pitch = getRhythmPitch();
+        for (const auto m : midi)
+        {
+            const auto msg = m.getMessage();
+            if (msg.getNoteNumber() != pitch || rhythmEvents.size() >= rhythmEvents.capacity())
+                continue;
+            if (msg.isNoteOn()) rhythmEvents.push_back ({ m.samplePosition, true });
+            else if (msg.isNoteOff()) rhythmEvents.push_back ({ m.samplePosition, false });
+        }
+    }
+    midi.clear();
 
     // 画面で変えた進行を写す（取れなければ前回のまま）
     bool edited = false;
@@ -200,6 +277,12 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             audioVersion = progressionVersion;
             edited = true;
         }
+        if (lock.isLocked() && audioRhythmVersion != rhythmMapVersion)
+        {
+            audioRhythmMap.assign (rhythmMap.begin(), rhythmMap.end());
+            audioRhythmVersion = rhythmMapVersion;
+            rhythmRunning = false;   // 数え直す
+        }
     }
 
     const int numSamples = buffer.getNumSamples();
@@ -208,6 +291,8 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     if (position.hasValue())
     {
+        if (auto p = position->getPpqPosition())
+            hostPpq.store (*p);   // 止まっているときはカーソル位置
         if (auto bpm = position->getBpm())
         {
             hostBpm.store (*bpm);
@@ -227,7 +312,28 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             sendNotesOff (midi, 0);
         currentIndex = -1;
         playingIndex.store (-1);
+        rhythmRunning = false;
         return;
+    }
+
+    if (rhythm)
+    {
+        if (edited)
+        {
+            // 鳴っているコードが編集されたら鳴り直す
+            if (rhythmHeld > 0 && currentIndex >= 0 && currentIndex < (int) audioProgression.size()
+                && chordToNotes (audioProgression[(size_t) currentIndex]) != soundingNotes)
+                switchToChord (midi, currentIndex, 0);
+        }
+        const double bpmR = juce::jmax (1.0, position->getBpm().orFallback (120.0));
+        processRhythm (midi, numSamples, *position->getPpqPosition(), getSampleRate() * 60.0 / bpmR);
+        return;
+    }
+    if (rhythmRunning)
+    {
+        sendNotesOff (midi, 0);
+        currentIndex = -1;
+        rhythmRunning = false;
     }
 
     const double ppq = *position->getPpqPosition();
@@ -282,6 +388,58 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
 }
 
+// リズム入力の再生：リズム音のノートが来るたびに次のコードを鳴らし、ノートが終わったら止める
+// 何番目のコードかは「リズム開始位置から、再生を始めた位置までにあるリズム音の数」＋「再生してから来た数」
+void ChordeleyProcessor::processRhythm (juce::MidiBuffer& midi, int numSamples, double ppq, double samplesPerBeat)
+{
+    constexpr double eps = 1e-6;
+    const double start = rhythmStartBeat.load();
+    const int count = (int) audioProgression.size();
+
+    // 再生開始・ループ・カーソル移動で位置が飛んだら数え直す
+    if (! rhythmRunning || std::abs (ppq - rhythmExpectedPpq) > 0.05)
+    {
+        if (! soundingNotes.empty())
+            sendNotesOff (midi, 0);
+        currentIndex = -1;
+        playingIndex.store (-1);
+        rhythmHeld = 0;
+        rhythmLive = 0;
+        rhythmBase = 0;
+        for (auto& r : audioRhythmMap)
+            if (r.first >= start - 1e-3 && r.first < ppq - 1e-3)
+                ++rhythmBase;
+        rhythmRunning = true;
+    }
+
+    for (auto& e : rhythmEvents)
+    {
+        const double pos = ppq + e.sample / samplesPerBeat;
+        if (e.on)
+        {
+            if (pos < start - 1e-3 - eps)
+                continue;
+            const int index = rhythmBase + rhythmLive++;
+            ++rhythmHeld;
+            if (index < count)
+                switchToChord (midi, index, e.sample);
+            else
+            {
+                sendNotesOff (midi, e.sample);   // コードが足りない：行けるところまで
+                currentIndex = index;
+                playingIndex.store (-1);
+            }
+        }
+        else if (rhythmHeld > 0 && --rhythmHeld == 0)
+        {
+            sendNotesOff (midi, e.sample);
+            playingIndex.store (-1);
+        }
+    }
+
+    rhythmExpectedPpq = ppq + numSamples / samplesPerBeat;
+}
+
 void ChordeleyProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = parameters.copyState();
@@ -292,6 +450,13 @@ void ChordeleyProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     state.setProperty ("progression", juce::JSON::toString (juce::var (list), true), nullptr);
     state.setProperty ("title", getTitle(), nullptr);
+    state.setProperty ("rhythmStart", getRhythmStartBeat(), nullptr);
+    {
+        juce::Array<juce::var> map;
+        for (auto& r : getRhythmMap())
+            map.add (juce::Array<juce::var> { r.first, r.second });
+        state.setProperty ("rhythmMap", juce::JSON::toString (juce::var (map), true), nullptr);
+    }
     {
         const juce::ScopedLock lock (linkLock);
         state.removeChild (state.getChildWithName ("StudioOneLink"), nullptr);
@@ -319,6 +484,15 @@ void ChordeleyProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     setProgression (chords);
     setTitle (state.getProperty ("title", "Chordeley").toString());
+    setRhythmStartBeat ((double) state.getProperty ("rhythmStart", 0.0));
+    {
+        std::vector<std::pair<double, double>> map;
+        auto parsedMap = juce::JSON::parse (state.getProperty ("rhythmMap").toString());
+        if (auto* arr = parsedMap.getArray())
+            for (auto& v : *arr)
+                map.push_back ({ (double) v[0], (double) v[1] });
+        setRhythmMap (map);
+    }
     {
         const juce::ScopedLock lock (linkLock);
         link.loadState (state.getChildWithName ("StudioOneLink"));

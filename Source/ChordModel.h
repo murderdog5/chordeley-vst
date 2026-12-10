@@ -53,6 +53,13 @@ namespace chordeley
     juce::var chordToVar (const Chord& chord);
     Chord chordFromVar (const juce::var& v);
 
+    // よく使うコード（ワンボタン）。Root 以外をまとめて設定する
+    // 6 と dim7 はアプリと同じく 13 のテンションで表す（例：C6 = C・E・G・A）
+    struct Preset { const char* label; Third third; Fifth fifth; Seventh seventh; int tensions; };
+    const std::vector<Preset>& presets();
+    void applyPreset (Chord& chord, const Preset& preset);
+    bool matchesPreset (const Chord& chord, const Preset& preset);
+
     // テンプレート進行
     struct Template { juce::String name; std::vector<Chord> chords; };
     const std::vector<Template>& templates();

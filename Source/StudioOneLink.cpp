@@ -18,6 +18,20 @@ namespace chordeley
         r.startSeconds = r.startBeat * secondsPerBeat;
         r.endSeconds = r.endBeat * secondsPerBeat;
         r.velocity = juce::jlimit (1, 127, t.velocity) / 127.0;
+        r.secondsPerBeat = secondsPerBeat;
+        r.selfTrack = t.selfTrack;
+
+        if (t.rhythm)
+        {
+            r.rhythm = true;
+            r.rhythmPitch = t.rhythmPitch;
+            r.rhythmStartBeat = t.rhythmStartBeat;
+            r.startBeat = r.endBeat = t.rhythmStartBeat;
+            r.startSeconds = r.endSeconds = t.rhythmStartBeat * secondsPerBeat;
+            for (int i = 0; i < count; ++i)
+                r.chordPitches.push_back (chordToNotes (chords[(size_t) i]));
+            return r;
+        }
 
         for (int i = 0; i < count; ++i)
             for (auto pitch : chordToNotes (chords[(size_t) i]))
@@ -43,6 +57,25 @@ namespace chordeley
         obj->setProperty ("startBeat", number (r.startBeat));
         obj->setProperty ("endBeat", number (r.endBeat));
         obj->setProperty ("velocity", number (r.velocity));
+        obj->setProperty ("secondsPerBeat", number (r.secondsPerBeat));
+        obj->setProperty ("self", r.selfTrack);
+        if (r.rhythm)
+        {
+            obj->setProperty ("mode", "rhythm");
+            auto* rh = new juce::DynamicObject();
+            rh->setProperty ("track", r.selfTrack);
+            rh->setProperty ("pitch", r.rhythmPitch);
+            rh->setProperty ("startBeat", number (r.rhythmStartBeat));
+            obj->setProperty ("rhythm", juce::var (rh));
+            juce::Array<juce::var> chords;
+            for (auto& c : r.chordPitches)
+            {
+                juce::Array<juce::var> pitches;
+                for (auto n : c) pitches.add (n);
+                chords.add (pitches);
+            }
+            obj->setProperty ("chords", chords);
+        }
 
         juce::Array<juce::var> clear;
         for (auto& range : clearRanges)
@@ -172,6 +205,14 @@ namespace chordeley
             return;
         }
 
+        if (request.rhythm && request.selfTrack.isEmpty())
+        {
+            failedSignature = signature;
+            setStatus (State::failed, juce::String::fromUTF8 (
+                "Chordeley のトラック名を取得できません（トラック名を付け直してください）"));
+            return;
+        }
+
         std::vector<std::pair<double, double>> clear;
         if (request.endSeconds > request.startSeconds)
             clear.push_back ({ request.startSeconds, request.endSeconds });
@@ -233,6 +274,24 @@ namespace chordeley
             hasPrevRange = waitingRequest.endSeconds > waitingRequest.startSeconds;
             prevStart = waitingRequest.startSeconds;
             prevEnd = waitingRequest.endSeconds;
+            // 実際に書いた範囲（リズム入力では Studio One 側で決まる）
+            auto range = parsed.getProperty ("range", {});
+            if (range.isArray())
+            {
+                hasPrevRange = range.size() == 2 && (double) range[1] > (double) range[0];
+                prevStart = hasPrevRange ? (double) range[0] : 0.0;
+                prevEnd = hasPrevRange ? (double) range[1] : 0.0;
+            }
+            else if (range.isVoid() == false)
+                hasPrevRange = false;
+
+            if (auto* map = parsed.getProperty ("rhythm", {}).getArray(); map != nullptr && onRhythmMap)
+            {
+                std::vector<std::pair<double, double>> beats;
+                for (auto& v : *map)
+                    beats.push_back ({ (double) v[0], (double) v[1] });
+                onRhythmMap (beats);
+            }
 
             const int added = (int) parsed.getProperty ("added", 0);
             auto text = juce::String::fromUTF8 ("「") + target + juce::String::fromUTF8 ("」に反映しました（")
