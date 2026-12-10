@@ -30,6 +30,9 @@ namespace chordeley
             r.startSeconds = r.endSeconds = t.rhythmStartBeat * secondsPerBeat;
             for (int i = 0; i < count; ++i)
                 r.chordPitches.push_back (chordToNotes (chords[(size_t) i]));
+            for (auto& m : t.rhythmMap)
+                if (m.first >= t.rhythmStartBeat - 1e-3)
+                    r.rhythmMap.push_back (m);
             return r;
         }
 
@@ -75,6 +78,10 @@ namespace chordeley
                 chords.add (pitches);
             }
             obj->setProperty ("chords", chords);
+            juce::Array<juce::var> map;
+            for (auto& m : r.rhythmMap)
+                map.add (juce::Array<juce::var> { number (m.first), number (m.second) });
+            obj->setProperty ("rhythmMap", map);
         }
 
         juce::Array<juce::var> clear;

@@ -38,6 +38,7 @@ namespace chordeley
         int rhythmPitch = 12;
         double rhythmStartBeat = 0.0;
         std::vector<std::vector<int>> chordPitches;   // コードごとの音。空なら休符
+        std::vector<std::pair<double, double>> rhythmMap;   // 再生で覚えたリズム音の位置（読めないときに使う）
     };
 
     struct LinkTiming
@@ -51,6 +52,7 @@ namespace chordeley
         int rhythmPitch = 12;
         double rhythmStartBeat = 0.0;
         juce::String selfTrack;
+        std::vector<std::pair<double, double>> rhythmMap;
     };
 
     // 進行と設定から、書き込む範囲とノートを作る（末尾の空白コードは書かない）

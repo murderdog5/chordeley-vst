@@ -167,7 +167,27 @@ ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消す�
   rr = runTask(s3, rreq("r6", { self: "", rhythm: noName, target: "Chordeley" }));
   ok(!rr.ok && /C-1 のノートがあります/.test(rr.message), "名前なしで書き込み先が Chordeley のトラックならエラー: " + rr.message);
   rr = runTask(s3, rreq("r7", { self: "", rhythm: { track: "", pitch: 12, startBeat: 10 } }));
-  ok(!rr.ok && /見つかりません/.test(rr.message), "開始位置より後に C-1 がなければエラー: " + rr.message);
+  ok(!rr.ok && /より後に C-1 のノートがありません/.test(rr.message), "開始位置より後に C-1 がなければエラー: " + rr.message);
+}
+
+// ===== パートの中のノートを読めないとき（実際の Studio One で起きた） =====
+{
+  const s4 = makeSong();
+  const [chordeleyT, pianoT] = s4.tracks;
+  const hidden = s4.mkPart(chordeleyT, 0, 2, [{ pitch: 12, startTime: { time: 1 }, endTime: { time: 2 } }]);
+  hidden.createIterator = undefined;   // 中身を読む方法がない
+  const base = { target: "Piano", self: "", mode: "rhythm", secondsPerBeat: 0.5, velocity: 0.5, clear: [],
+                 rhythm: { track: "", pitch: 12, startBeat: 0 }, chords: [C, G, C] };
+
+  let r4 = runTask(s4, Object.assign({ id: "h1" }, base));
+  ok(!r4.ok && /再生して/.test(r4.message) && JSON.parse(files["debug.json"]).tracks.length === 3,
+     "読めず、再生で覚えた位置もなければ案内を出し、調査用の debug.json を残す: " + r4.message);
+
+  r4 = runTask(s4, Object.assign({ id: "h2", rhythmMap: [[0, 0.5], [1, 2], [3.5, 4]] }, base));
+  const placed = liveNotes(live(pianoT)[0]).map(n => n.pitch + "@" + n.startTime.time + "+" + n.length).join(" ");
+  ok(r4.ok && r4.rhythmTrack === "再生で覚えた位置" && r4.rhythm === undefined
+     && placed === "48@0+0.5 52@0+0.5 55@0+0.5 55@1+1 59@1+1 62@1+1 48@3.5+0.5 52@3.5+0.5 55@3.5+0.5",
+     "再生で覚えた位置があれば、その位置で書く: " + placed);
 }
 
 console.log("ALL PASSED (" + passed + ")");

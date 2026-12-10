@@ -39,6 +39,9 @@ ChordeleyProcessor::ChordeleyProcessor()
     soundingNotes.reserve (128);
     audioRhythmMap.reserve (maxRhythmNotes);
     rhythmEvents.reserve (1024);
+    passNotes.reserve (maxRhythmNotes);
+    learnedNotes.reserve (maxRhythmNotes);
+    learnedRanges.reserve (64);
 
     link.readSource = [this] (std::vector<Chord>& chords, LinkTiming& timing)
     {
@@ -55,12 +58,14 @@ ChordeleyProcessor::ChordeleyProcessor()
         timing.rhythmPitch = getRhythmPitch();
         timing.rhythmStartBeat = getRhythmStartBeat();
         timing.selfTrack = getHostTrackName();
+        timing.rhythmMap = getRhythmMap();
         return true;
     };
     link.ringDoorbell = [this] { return doorbell.ring(); };
     link.onRhythmMap = [this] (const std::vector<std::pair<double, double>>& map) { setRhythmMap (map); };
     linkTimer.callback = [this]
     {
+        mergeLearnedRhythm();
         const juce::ScopedLock lock (linkLock);
         link.tick (juce::Time::getMillisecondCounterHiRes());
     };
@@ -152,7 +157,7 @@ void ChordeleyProcessor::setRhythmStartBeat (double beat)
 {
     rhythmStartBeat.store (juce::jmax (0.0, std::round (beat * 1000.0) / 1000.0));
     const juce::SpinLock::ScopedLockType lock (progressionLock);
-    ++rhythmMapVersion;   // 鳴らす側に数え直してもらう
+    ++rhythmStartVersion;   // 鳴らす側に数え直してもらう
 }
 
 std::vector<std::pair<double, double>> ChordeleyProcessor::getRhythmMap() const
@@ -164,6 +169,8 @@ std::vector<std::pair<double, double>> ChordeleyProcessor::getRhythmMap() const
 void ChordeleyProcessor::setRhythmMap (const std::vector<std::pair<double, double>>& map)
 {
     const juce::SpinLock::ScopedLockType lock (progressionLock);
+    if (map == rhythmMap)
+        return;
     rhythmMap.assign (map.begin(), map.begin() + (long) juce::jmin ((int) map.size(), maxRhythmNotes));
     ++rhythmMapVersion;
 }
@@ -280,7 +287,13 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (lock.isLocked() && audioRhythmVersion != rhythmMapVersion)
         {
             audioRhythmMap.assign (rhythmMap.begin(), rhythmMap.end());
-            audioRhythmVersion = rhythmMapVersion;
+            audioRhythmVersion = rhythmMapVersion;   // 次に位置が飛んだときから使う
+        }
+        if (lock.isLocked() && audioRhythmStartVersion != rhythmStartVersion)
+        {
+            audioRhythmStartVersion = rhythmStartVersion;
+            if (rhythmRunning)
+                endRhythmPass (rhythmExpectedPpq);
             rhythmRunning = false;   // 数え直す
         }
     }
@@ -312,6 +325,8 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             sendNotesOff (midi, 0);
         currentIndex = -1;
         playingIndex.store (-1);
+        if (rhythmRunning)
+            endRhythmPass (rhythmExpectedPpq);
         rhythmRunning = false;
         return;
     }
@@ -333,6 +348,7 @@ void ChordeleyProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     {
         sendNotesOff (midi, 0);
         currentIndex = -1;
+        endRhythmPass (rhythmExpectedPpq);
         rhythmRunning = false;
     }
 
@@ -399,6 +415,10 @@ void ChordeleyProcessor::processRhythm (juce::MidiBuffer& midi, int numSamples, 
     // 再生開始・ループ・カーソル移動で位置が飛んだら数え直す
     if (! rhythmRunning || std::abs (ppq - rhythmExpectedPpq) > 0.05)
     {
+        if (rhythmRunning)
+            endRhythmPass (rhythmExpectedPpq);
+        passNotes.clear();
+        passStart = ppq;
         if (! soundingNotes.empty())
             sendNotesOff (midi, 0);
         currentIndex = -1;
@@ -415,6 +435,14 @@ void ChordeleyProcessor::processRhythm (juce::MidiBuffer& midi, int numSamples, 
     for (auto& e : rhythmEvents)
     {
         const double pos = ppq + e.sample / samplesPerBeat;
+
+        // 覚える（開始位置より前のノートも含めて、曲の頭からの拍で）
+        if (e.on && passNotes.size() < passNotes.capacity())
+            passNotes.push_back ({ pos, -1.0 });
+        else if (! e.on)
+            for (auto it = passNotes.rbegin(); it != passNotes.rend(); ++it)
+                if (it->second < 0.0) { it->second = juce::jmax (pos, it->first); break; }
+
         if (e.on)
         {
             if (pos < start - 1e-3 - eps)
@@ -438,6 +466,59 @@ void ChordeleyProcessor::processRhythm (juce::MidiBuffer& midi, int numSamples, 
     }
 
     rhythmExpectedPpq = ppq + numSamples / samplesPerBeat;
+}
+
+// 1回の再生区間が終わったら、覚えたノートを渡す（取れなければ今回は諦める：音を止めないため待たない）
+void ChordeleyProcessor::endRhythmPass (double passEnd)
+{
+    if (passEnd <= passStart)
+        return;
+    for (auto& n : passNotes)
+        if (n.second < 0.0)
+            n.second = juce::jmax (n.first, passEnd);   // 鳴っている途中で止めた
+
+    const juce::SpinLock::ScopedTryLockType lock (learnLock);
+    if (! lock.isLocked() || learnedRanges.size() >= learnedRanges.capacity()
+        || learnedNotes.size() + passNotes.size() > learnedNotes.capacity())
+        return;
+    learnedRanges.push_back ({ passStart, passEnd });
+    learnedNotes.push_back ({ -1.0, (double) passNotes.size() });   // 区切り：次の passNotes.size() 個がこの区間のノート
+    learnedNotes.insert (learnedNotes.end(), passNotes.begin(), passNotes.end());
+    passNotes.clear();
+}
+
+// 覚えたノートで、リズム音の位置を更新する（その区間にあった古い位置は消す）
+void ChordeleyProcessor::mergeLearnedRhythm()
+{
+    std::vector<std::pair<double, double>> ranges, notes;
+    {
+        const juce::SpinLock::ScopedLockType lock (learnLock);
+        if (learnedRanges.empty())
+            return;
+        ranges.swap (learnedRanges);
+        notes.swap (learnedNotes);
+        learnedRanges.reserve (64);
+        learnedNotes.reserve (maxRhythmNotes);
+    }
+
+    auto map = getRhythmMap();
+    size_t k = 0;
+    for (auto& range : ranges)
+    {
+        if (k >= notes.size()) break;
+        const auto n = (size_t) notes[k].second;
+        ++k;
+        map.erase (std::remove_if (map.begin(), map.end(), [&] (const std::pair<double, double>& r)
+                                   { return r.first >= range.first - 1e-6 && r.first < range.second - 1e-6; }),
+                   map.end());
+        for (size_t i = 0; i < n && k < notes.size(); ++i, ++k)
+            map.push_back ({ std::round (notes[k].first * 1000.0) / 1000.0, std::round (notes[k].second * 1000.0) / 1000.0 });
+    }
+    std::sort (map.begin(), map.end());
+    map.erase (std::unique (map.begin(), map.end(), [] (const std::pair<double, double>& a, const std::pair<double, double>& b)
+                            { return std::abs (a.first - b.first) < 1e-3; }),
+               map.end());
+    setRhythmMap (map);
 }
 
 void ChordeleyProcessor::getStateInformation (juce::MemoryBlock& destData)

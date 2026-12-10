@@ -65,6 +65,7 @@ public:
     // Studio One から読み取ったリズム音の位置（曲の頭からの拍 [開始, 終了]）
     std::vector<std::pair<double, double>> getRhythmMap() const;
     void setRhythmMap (const std::vector<std::pair<double, double>>& map);
+    void mergeLearnedRhythmForTest() { mergeLearnedRhythm(); }
     // リズム音の名前（Studio One の呼び方：60 = C3、12 = C-1）
     static juce::String noteName (int midiNote);
 
@@ -131,11 +132,24 @@ private:
     std::atomic<double> rhythmStartBeat { 0.0 };
     std::vector<std::pair<double, double>> rhythmMap;        // progressionLock で守る
     int rhythmMapVersion = 0;
+    int rhythmStartVersion = 0;            // 開始位置を変えたら増える（鳴らす側が数え直す）
+    int audioRhythmStartVersion = -1;
     std::vector<std::pair<double, double>> audioRhythmMap;   // 音を出す側の写し
     int audioRhythmVersion = -1;
     struct RhythmEvent { int sample; bool on; };
     std::vector<RhythmEvent> rhythmEvents;
     bool rhythmRunning = false;
+
+    // 再生中に来たリズム音を覚える（Studio One から読めないときの代わり）
+    // 1回の再生区間（パス）ごとに、[開始, 終了) の範囲と、その中のノートを渡す
+    std::vector<std::pair<double, double>> passNotes;    // 音を出す側だけが使う
+    double passStart = 0.0;
+    void endRhythmPass (double passEnd);
+    juce::SpinLock learnLock;
+    std::vector<std::pair<double, double>> learnedNotes;  // learnLock で守る
+    std::vector<std::pair<double, double>> learnedRanges;
+    std::vector<std::vector<std::pair<double, double>>> learnedNotesPerPass;
+    void mergeLearnedRhythm();                            // メッセージスレッドで呼ぶ
     double rhythmExpectedPpq = 0.0;
     int rhythmBase = 0, rhythmLive = 0, rhythmHeld = 0;
     juce::String hostTrackName;

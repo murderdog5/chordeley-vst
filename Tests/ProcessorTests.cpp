@@ -393,6 +393,17 @@ int main (int argc, char** argv)
         int ons = 0; for (auto& e : ev) if (e.on) ++ons;
         check (ons == 9, u8 ("鳴らした音は 3コード×3音 = 9（C3 の入力は無視）: ") + juce::String (ons));
 
+        // 再生したリズム音を覚える（Studio One から読めないときの代わり）
+        {
+            juce::AudioBuffer<float> buf (2, block);
+            juce::MidiBuffer m;
+            head.info.setIsPlaying (false);
+            p.processBlock (buf, m);   // 止める → 覚えた区間を渡す
+            for (int i = 0; i < 2; ++i) p.mergeLearnedRhythmForTest();
+            auto learned = p.getRhythmMap();
+            check (learned == rhythmNotes, u8 ("再生した C-1 の位置を覚える: ") + juce::String ((int) learned.size()) + u8 (" 個"));
+        }
+
         // 途中から再生：Studio One から読んだ位置（map）で何番目かを数える
         ChordeleyProcessor q;
         FakePlayHead head2;

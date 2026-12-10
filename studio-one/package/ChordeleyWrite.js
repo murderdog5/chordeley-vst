@@ -26,6 +26,41 @@ var CW_MAILBOX = "file:///C:/Users/Public/Chordeley/mailbox/";
 var CW_EPS = 0.001;
 var rhythmTrackName = "";
 
+// 調査用：トラックとパートから何が読めるかを debug.json に残す
+function cwKeys(obj) {
+	var out = [];
+	try { for (var k in obj) { out.push(k + ":" + typeof obj[k]); if (out.length >= 60) break; } } catch (e) { out.push("(列挙できない)"); }
+	return out;
+}
+
+function cwDiagnose(context, pitch) {
+	var info = { pitch: pitch, tracks: [] };
+	var probe = ["createIterator", "createNoteIterator", "getNotes", "getEvents", "getEventList", "notes", "events", "content", "getContent", "clip", "sequence", "getSequence", "noteList", "length", "count", "numEvents"];
+	try {
+		var tracks = cwContextTracks(context);
+		for (var t = 0; t < tracks.length && t < 12; t++) {
+			var tr = { name: cwName(tracks[t]), parts: [] };
+			var parts = cwIterate(tracks[t]);
+			tr.partCount = parts === null ? "読めない" : parts.length;
+			for (var p = 0; parts && p < parts.length && p < 2; p++) {
+				var part = parts[p], pi = { start: cwSeconds(part.startTime), end: cwSeconds(part.endTime), has: {}, keys: cwKeys(part) };
+				for (var i = 0; i < probe.length; i++) { try { pi.has[probe[i]] = typeof part[probe[i]]; } catch (e) { pi.has[probe[i]] = "error"; } }
+				var items = null;
+				try { items = cwIterate(part); } catch (e2) { pi.iterateError = String(e2); }
+				pi.items = items === null ? "読めない" : items.length;
+				if (items && items.length) {
+					var n0 = items[0];
+					pi.firstItem = { keys: cwKeys(n0), pitch: n0.pitch, startKeys: cwKeys(n0.startTime),
+						time: n0.startTime ? n0.startTime.time : undefined, seconds: n0.startTime ? n0.startTime.seconds : undefined };
+				}
+				tr.parts.push(pi);
+			}
+			info.tracks.push(tr);
+		}
+	} catch (e3) { info.error = String(e3); }
+	return info;
+}
+
 function cwHas(obj, key) { return !!obj && typeof obj[key] === "function"; }
 function cwUrl(name) { return Host.Url(CW_MAILBOX + name); }
 
@@ -300,21 +335,37 @@ function cwRhythmPlan(context, req, targetTrack) {
 		if (!named.error) marks = cwRhythmMarks(context, named.track, pitch);
 	}
 	if (marks === null) {
-		var tracks = cwContextTracks(context), found = [];
+		var tracks = cwContextTracks(context), found = [], anyMarks = 0;
 		for (var t = 0; t < tracks.length; t++) {
 			if (tracks[t] === targetTrack) continue;
 			var m = cwRhythmMarks(context, tracks[t], pitch);
+			if (m) anyMarks += m.length;
 			if (m && cwCountFrom(m, startBeat) > 0) found.push({ track: tracks[t], marks: m });
 		}
+		if (!found.length && anyMarks > 0)
+			return { error: "カーソル位置より後に " + pitchName + " のノートがありません（「カーソル位置から」を押し直してください）" };
 		if (found.length > 1) {
 			var pref = found.filter(function (f) { return /chordeley/i.test(cwName(f.track)); });
 			if (pref.length === 1) found = pref;
 		}
-		if (!found.length) return { error: "カーソル位置より後に " + pitchName + " のノートがあるトラックが見つかりません（Chordeley のトラックに描いてください）" };
 		if (found.length > 1) return { error: pitchName + " のノートがあるトラックが複数あります：" +
 			found.map(function (f) { return "「" + cwName(f.track) + "」"; }).join("") + "（Chordeley のトラック以外から消してください）" };
-		marks = found[0].marks;
-		rhythmTrackName = cwName(found[0].track);
+		if (found.length === 1) {
+			marks = found[0].marks;
+			rhythmTrackName = cwName(found[0].track);
+		}
+	}
+	if (marks === null || cwCountFrom(marks, startBeat) === 0) {
+		// ノートを読めないとき：プラグインが再生中に覚えた位置を使う
+		var learned = Array.isArray(req.rhythmMap) ? req.rhythmMap.filter(function (x) {
+			return Array.isArray(x) && typeof x[0] === "number" && typeof x[1] === "number" && x[1] > x[0];
+		}) : [];
+		if (!learned.length) {
+			cwWrite("debug.json", cwDiagnose(context, pitch));
+			return { error: pitchName + " のノートを Studio One から読めませんでした。一度再生して " + pitchName + " のある区間を通すと、その位置で書けます" };
+		}
+		marks = learned;
+		rhythmTrackName = "再生で覚えた位置";
 	}
 	marks.sort(function (a, b) { return a[0] - b[0]; });
 	var used = [];
@@ -420,6 +471,7 @@ function cwRun(context) {
 			out.rhythm = plan.rhythm;
 			out.chordsPlaced = plan.chordsPlaced;
 			out.rhythmTrack = rhythmTrackName;
+			if (rhythmTrackName === "再生で覚えた位置") out.rhythm = undefined;   // プラグイン側の位置をそのまま使う
 		}
 
 		var r = cwWriteNotes(context, found.track, job);
