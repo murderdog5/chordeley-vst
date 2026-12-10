@@ -24,6 +24,7 @@
 
 var CW_MAILBOX = "file:///C:/Users/Public/Chordeley/mailbox/";
 var CW_EPS = 0.001;
+var rhythmTrackName = "";
 
 function cwHas(obj, key) { return !!obj && typeof obj[key] === "function"; }
 function cwUrl(name) { return Host.Url(CW_MAILBOX + name); }
@@ -252,21 +253,14 @@ function cwTrackByName(context, name, what) {
 	return { error: what + "「" + name + "」という名前のトラックが複数あります（名前を変えてください）" };
 }
 
-// リズム入力：Chordeley のトラックのリズム音を読み、コードを置く位置を決める
-function cwRhythmPlan(context, req) {
-	var rh = req.rhythm || {};
-	var found = cwTrackByName(context, String(rh.track || ""), "Chordeley のトラック");
-	if (found.error) return found;
-	var pitch = typeof rh.pitch === "number" ? rh.pitch : 12;
-	var startBeat = typeof rh.startBeat === "number" ? rh.startBeat : 0;
-	var spb = typeof req.secondsPerBeat === "number" && req.secondsPerBeat > 0 ? req.secondsPerBeat : 0.5;
-
-	// リズム音を全部集める（曲の頭からの拍）
-	var marks = [], parts = cwIterate(found.track) || [];
+// トラックにあるリズム音を全部集める（曲の頭からの拍）。ノートを読めないトラックは null
+function cwRhythmMarks(context, track, pitch) {
+	var marks = [], parts = cwIterate(track);
+	if (parts === null) return null;
 	for (var i = 0; i < parts.length; i++) {
 		var partBeat = cwBeats(context, cwSeconds(parts[i].startTime));
 		var notes = cwIterate(parts[i]);
-		if (partBeat === null || notes === null) return { error: "Chordeley のトラックのノートを読めません" };
+		if (partBeat === null || notes === null) continue;
 		for (var n = 0; n < notes.length; n++) {
 			var note = notes[n];
 			if (note.pitch !== pitch || !note.startTime || typeof note.startTime.time !== "number") continue;
@@ -275,6 +269,52 @@ function cwRhythmPlan(context, req) {
 				: typeof note.length === "number" ? s + note.length : s;
 			if (e > s) marks.push([s, e]);
 		}
+	}
+	return marks;
+}
+
+function cwCountFrom(marks, startBeat) {
+	var c = 0;
+	for (var i = 0; i < marks.length; i++) if (marks[i][0] >= startBeat - CW_EPS) c++;
+	return c;
+}
+
+// リズム入力：リズム音のあるトラック（Chordeley のトラック）を読み、コードを置く位置を決める
+// Studio One はプラグインにトラック名を教えないことがあるので、名前がなければ
+// 「書き込み先以外で、開始位置より後にリズム音があるトラック」を探す（複数なら名前に Chordeley を含むもの）
+function cwRhythmPlan(context, req, targetTrack) {
+	var rh = req.rhythm || {};
+	var pitch = typeof rh.pitch === "number" ? rh.pitch : 12;
+	var startBeat = typeof rh.startBeat === "number" ? rh.startBeat : 0;
+	var spb = typeof req.secondsPerBeat === "number" && req.secondsPerBeat > 0 ? req.secondsPerBeat : 0.5;
+	var pitchName = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"][pitch % 12] + (Math.floor(pitch / 12) - 2);
+
+	// 書き込み先にリズム音があるなら、それは Chordeley のトラックのはず
+	var targetMarks = cwRhythmMarks(context, targetTrack, pitch) || [];
+	if (cwCountFrom(targetMarks, startBeat) > 0)
+		return { error: "書き込み先「" + cwName(targetTrack) + "」に " + pitchName + " のノートがあります。Chordeley のトラックではなく、音を鳴らすトラックを選んで「選択中のトラックへ」を押してください" };
+
+	var marks = null;
+	if (rh.track) {
+		var named = cwTrackByName(context, String(rh.track), "Chordeley のトラック");
+		if (!named.error) marks = cwRhythmMarks(context, named.track, pitch);
+	}
+	if (marks === null) {
+		var tracks = cwContextTracks(context), found = [];
+		for (var t = 0; t < tracks.length; t++) {
+			if (tracks[t] === targetTrack) continue;
+			var m = cwRhythmMarks(context, tracks[t], pitch);
+			if (m && cwCountFrom(m, startBeat) > 0) found.push({ track: tracks[t], marks: m });
+		}
+		if (found.length > 1) {
+			var pref = found.filter(function (f) { return /chordeley/i.test(cwName(f.track)); });
+			if (pref.length === 1) found = pref;
+		}
+		if (!found.length) return { error: "カーソル位置より後に " + pitchName + " のノートがあるトラックが見つかりません（Chordeley のトラックに描いてください）" };
+		if (found.length > 1) return { error: pitchName + " のノートがあるトラックが複数あります：" +
+			found.map(function (f) { return "「" + cwName(f.track) + "」"; }).join("") + "（Chordeley のトラック以外から消してください）" };
+		marks = found[0].marks;
+		rhythmTrackName = cwName(found[0].track);
 	}
 	marks.sort(function (a, b) { return a[0] - b[0]; });
 	var used = [];
@@ -371,13 +411,15 @@ function cwRun(context) {
 
 		var job = req;
 		if (req.mode === "rhythm") {
-			var plan = cwRhythmPlan(context, req);
+			rhythmTrackName = String((req.rhythm && req.rhythm.track) || "");
+			var plan = cwRhythmPlan(context, req, found.track);
 			if (plan.error) { out.message = plan.error; return out; }
 			var clear = Array.isArray(req.clear) ? req.clear.slice() : [];
 			if (plan.endSeconds > plan.startSeconds) clear.push([plan.startSeconds, plan.endSeconds]);
 			job = { clear: clear, notes: plan.notes, startSeconds: plan.startSeconds, endSeconds: plan.endSeconds, velocity: req.velocity };
 			out.rhythm = plan.rhythm;
 			out.chordsPlaced = plan.chordsPlaced;
+			out.rhythmTrack = rhythmTrackName;
 		}
 
 		var r = cwWriteNotes(context, found.track, job);

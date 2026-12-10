@@ -205,14 +205,6 @@ namespace chordeley
             return;
         }
 
-        if (request.rhythm && request.selfTrack.isEmpty())
-        {
-            failedSignature = signature;
-            setStatus (State::failed, juce::String::fromUTF8 (
-                "Chordeley のトラック名を取得できません（トラック名を付け直してください）"));
-            return;
-        }
-
         std::vector<std::pair<double, double>> clear;
         if (request.endSeconds > request.startSeconds)
             clear.push_back ({ request.startSeconds, request.endSeconds });

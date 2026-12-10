@@ -159,6 +159,15 @@ ok(r.ok && r.added === 0 && live(piano).length === 1, "空の進行なら消す�
   // Chordeley 自身のトラックには書かない
   rr = runTask(s3, rreq("r4", { target: "Chordeley" }));
   ok(!rr.ok && /自身のトラック/.test(rr.message), "書き込み先が Chordeley 自身ならエラー: " + rr.message);
+
+  // Studio One がトラック名を教えてくれないとき：C-1 のあるトラックを探す
+  const noName = { track: "", pitch: 12, startBeat: 0 };
+  rr = runTask(s3, rreq("r5", { self: "", rhythm: noName, clear: [[0, 2]] }));
+  ok(rr.ok && rr.rhythmTrack === "Chordeley" && rr.chordsPlaced === 3, "名前なしでも C-1 のあるトラック「Chordeley」を見つけて書く: " + rr.rhythmTrack);
+  rr = runTask(s3, rreq("r6", { self: "", rhythm: noName, target: "Chordeley" }));
+  ok(!rr.ok && /C-1 のノートがあります/.test(rr.message), "名前なしで書き込み先が Chordeley のトラックならエラー: " + rr.message);
+  rr = runTask(s3, rreq("r7", { self: "", rhythm: { track: "", pitch: 12, startBeat: 10 } }));
+  ok(!rr.ok && /見つかりません/.test(rr.message), "開始位置より後に C-1 がなければエラー: " + rr.message);
 }
 
 console.log("ALL PASSED (" + passed + ")");
